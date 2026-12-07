@@ -186,8 +186,8 @@
         function loadDataFromSupabase() {
             matchesView.innerHTML = '<div class="empty-state">正在加载比赛数据…</div>';
             Promise.all([
-                supabaseClient.from(currentSeason === 's5' ? 's5_matches' : 's6_matches').select('*'),
-                supabaseClient.from(currentSeason === 's5' ? 's5_player_ids' : 's6_player_ids').select('id, name, team, "group"')
+                supabaseClient.from(HWLayout.seasonTable(currentSeason, 'matches')).select('*'),
+                supabaseClient.from(HWLayout.seasonTable(currentSeason, 'player_ids')).select('id, name, team, "group"')
             ]).then(function (rs) {
                 var matchesError = rs[0].error, playersError = rs[1].error;
                 if (matchesError || playersError) throw matchesError || playersError;
@@ -238,6 +238,7 @@
                     ((match.stage === '小组赛' ? '小组赛' : '淘汰赛') === selectedStage);
             });
 
+            matchPage = 1;
             displayMatchCards(filteredMatches, groupMatches);
             calculateAndDisplayStandings(groupMatches, activeGroup);
         }
@@ -255,8 +256,9 @@
                         var playerCh = match[teamKey + '_player' + p + '_ch'];
                         if (!playerId || !playerDataStr) continue;
 
-                        var stats = String(playerDataStr).split('/').map(Number);
-                        if (stats.length !== 4 || stats.some(isNaN)) continue;
+                        var pd = HWLayout.parsePlayerData(playerDataStr);
+                        if (!pd) continue;
+                        var stats = [pd.acs, pd.k, pd.d, pd.a];
 
                         var uniquePlayerKey = playerId + '::' + match.group;
                         if (!playerData[uniquePlayerKey]) {
@@ -297,19 +299,57 @@
             return playerData;
         }
 
+        var matchPage = 1;
+        var matchPageSize = 12;
+
         function displayMatchCards(matches, allGroupMatches) {
             if (matches.length === 0) {
                 matchesView.innerHTML = '<div class="empty-state">当前筛选条件下没有比赛。</div>';
                 return;
             }
+            var total = matches.length;
+            var effSize = matchPageSize <= 0 ? total : matchPageSize;
+            var pages = Math.max(1, Math.ceil(total / effSize));
+            if (matchPage > pages) matchPage = pages;
+            if (matchPage < 1) matchPage = 1;
+            var slice = matches.slice((matchPage - 1) * effSize, matchPage * effSize);
+
             var wrap = document.createElement('div');
             wrap.className = 'match-list';
-            matches.forEach(function (match) {
+            slice.forEach(function (match) {
                 var originalIndex = allGroupMatches.findIndex(function (m) { return m.id === match.id; });
                 wrap.appendChild(createMatchCard(match, originalIndex));
             });
             matchesView.innerHTML = '';
             matchesView.appendChild(wrap);
+
+            if (total > 12) {
+                var pager = document.createElement('div');
+                pager.className = 'flex-between';
+                pager.style.cssText = 'margin-top:14px;gap:10px;flex-wrap:wrap;font-size:12.5px;color:var(--smoke);';
+                pager.innerHTML =
+                    '<span>共 ' + total + ' 场 · 第 ' + matchPage + ' / ' + pages + ' 页</span>' +
+                    '<div style="display:flex;align-items:center;gap:6px;">' +
+                    '  <select class="select" data-ps aria-label="每页显示数量" style="height:30px;padding:0 8px;font-size:12px;">' +
+                    '    <option value="12"' + (matchPageSize === 12 ? ' selected' : '') + '>12 场/页</option>' +
+                    '    <option value="24"' + (matchPageSize === 24 ? ' selected' : '') + '>24 场/页</option>' +
+                    '    <option value="0"' + (matchPageSize === 0 ? ' selected' : '') + '>全部</option>' +
+                    '  </select>' +
+                    '  <button type="button" class="btn btn-ghost btn-sm" data-pg="prev"' + (matchPage <= 1 ? ' disabled' : '') + '>上一页</button>' +
+                    '  <button type="button" class="btn btn-ghost btn-sm" data-pg="next"' + (matchPage >= pages ? ' disabled' : '') + '>下一页</button>' +
+                    '</div>';
+                pager.querySelector('[data-ps]').addEventListener('change', function (e) {
+                    matchPageSize = Number(e.target.value); matchPage = 1;
+                    displayMatchCards(matches, allGroupMatches);
+                });
+                pager.querySelector('[data-pg="prev"]').addEventListener('click', function () {
+                    if (matchPage > 1) { matchPage--; displayMatchCards(matches, allGroupMatches); }
+                });
+                pager.querySelector('[data-pg="next"]').addEventListener('click', function () {
+                    if (matchPage < pages) { matchPage++; displayMatchCards(matches, allGroupMatches); }
+                });
+                matchesView.appendChild(pager);
+            }
         }
 
         function calculateAndDisplayStandings(groupMatches, activeGroup) {
@@ -368,13 +408,32 @@
             /* 结果状态：待确认的比赛不计入统计 —— 必须当场说明，别让人猜 */
             var rsSt = HWLayout.resultStateOf(matchData, true);
             var rsBadge = HWLayout.resultBadge(rsSt);
+            /* FEAT-05：单图自动评选 MVP（胜方综合分最高） */
+            var scNums = String(matchData.score || '').split(/[:/：]/).map(Number);
+            var winKey = (scNums.length === 2 && !isNaN(scNums[0]) && !isNaN(scNums[1]) && scNums[0] !== scNums[1])
+                ? (scNums[0] > scNums[1] ? 'team_a' : 'team_b') : '';
+            var mvpBadge = '';
+            if (winKey && HWLayout.computeMvpScore) {
+                var bestId = null, bestSc = -1e9;
+                for (var mp = 1; mp <= 5; mp++) {
+                    var pid = matchData[winKey + '_player' + mp + '_id'];
+                    var pd = HWLayout.parsePlayerData(matchData[winKey + '_player' + mp + '_data']);
+                    if (!pid || !pd) continue;
+                    var msc = HWLayout.computeMvpScore(pd);
+                    if (msc > bestSc) { bestSc = msc; bestId = pid; }
+                }
+                if (bestId != null) {
+                    mvpBadge = '<span class="badge badge-gold m-tag" title="本图 MVP">MVP ' + esc(idNameMap[bestId] || ('#' + bestId)) + '</span>';
+                }
+            }
+            var halfTag = matchData.half_scores ? '<span class="badge badge-quiet m-tag" title="上下半场比分">' + esc(matchData.half_scores) + '</span>' : '';
             card.innerHTML =
                 '<div class="m-meta"><span class="map">' + esc(matchData.map || '') + '</span>' + esc(matchData.match_date || '') + '</div>' +
                 '<div class="m-teams">' +
                 '  <span>' + esc(matchData.team_a) + '</span>' +
                 '  <span class="m-score">' + esc(score) + '</span>' +
                 '  <span>' + esc(matchData.team_b) + '</span>' +
-                '</div><div class="m-tags">' + stageBadge + rsBadge + '</div>';
+                '</div><div class="m-tags">' + stageBadge + mvpBadge + halfTag + rsBadge + '</div>';
             card.addEventListener('keydown', function (e) {
                 if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); card.click(); }
             });
@@ -413,42 +472,79 @@
                         var playerCh = match[currentTeamKey + '_player' + p + '_ch'];
                         if (!playerId || !playerDataStr) continue;
 
-                        var stats = String(playerDataStr).split('/').map(Number);
-                        if (stats.length !== 4 || stats.some(isNaN)) continue;
+                        var pd = HWLayout.parsePlayerData(playerDataStr);
+                        if (!pd) continue;
+                        var stats = [pd.acs, pd.k, pd.d, pd.a];
 
                         if (!combinedPlayerData[playerId]) {
-                            combinedPlayerData[playerId] = { id: playerId, name: idNameMap[playerId] || '', team: currentTeamName, characters: new Set(), acs: 0, k: 0, d: 0, a: 0, count: 0, acsCount: 0 };
+                            combinedPlayerData[playerId] = {
+                                id: playerId, name: idNameMap[playerId] || '', team: currentTeamName,
+                                characters: new Set(), acs: 0, k: 0, d: 0, a: 0, fb: 0, fd: 0, hasFd: false,
+                                adrSum: 0, adrN: 0, kastSum: 0, kastN: 0, hsSum: 0, hsN: 0, mvpSum: 0, count: 0, acsCount: 0
+                            };
                         }
                         var pData = combinedPlayerData[playerId];
                         if (stats[0] > 0) { pData.acs += stats[0]; pData.acsCount++; }
                         pData.k += stats[1];
                         pData.d += stats[2];
                         pData.a += stats[3];
+                        pData.fb += pd.fb || 0;
+                        if (pd.hasFd) { pData.fd += pd.fd || 0; pData.hasFd = true; }
+                        if (pd.adr != null) { pData.adrSum += pd.adr; pData.adrN++; }
+                        if (pd.kast != null) { pData.kastSum += pd.kast; pData.kastN++; }
+                        if (pd.hs != null) { pData.hsSum += pd.hs; pData.hsN++; }
+                        pData.mvpSum += HWLayout.computeMvpScore ? HWLayout.computeMvpScore(pd) : pd.acs;
                         if (playerCh) pData.characters.add(playerCh);
                         pData.count++;
                     }
                 });
             });
 
-            var teamAPlayers = Object.values(combinedPlayerData).filter(function (p) { return p.team === team_a; });
-            var teamBPlayers = Object.values(combinedPlayerData).filter(function (p) { return p.team === team_b; });
-            var finalTeamAPlayers = teamAPlayers.map(function (p) { return Object.assign({}, p, { acs: (p.acsCount > 0 ? p.acs / p.acsCount : 0).toFixed(0) }); }).sort(function (a, b) { return b.acs - a.acs; });
-            var finalTeamBPlayers = teamBPlayers.map(function (p) { return Object.assign({}, p, { acs: (p.acsCount > 0 ? p.acs / p.acsCount : 0).toFixed(0) }); }).sort(function (a, b) { return b.acs - a.acs; });
+            var winsA = 0, winsB = 0;
+            matches.forEach(function (match) {
+                var isReversed = match.team_a !== team_a;
+                var sc = String(match.score || '').split(/[:/：]/).map(Number);
+                if (sc.length === 2 && !isNaN(sc[0]) && !isNaN(sc[1])) {
+                    var sA = isReversed ? sc[1] : sc[0], sB = isReversed ? sc[0] : sc[1];
+                    if (sA > sB) winsA++; else if (sB > sA) winsB++;
+                }
+            });
+            var allVals = Object.values(combinedPlayerData);
+            var hasFb = allVals.some(function (p) { return p.fb > 0; });
+            var hasExt = allVals.some(function (p) { return p.hasFd || p.adrN > 0 || p.kastN > 0 || p.hsN > 0; });
+            var fmtP = function (p) {
+                return Object.assign({}, p, {
+                    acs: (p.acsCount > 0 ? p.acs / p.acsCount : 0).toFixed(0),
+                    mvpAvg: p.count > 0 ? p.mvpSum / p.count : 0,
+                    adrTxt: p.adrN ? (p.adrSum / p.adrN).toFixed(0) : '—',
+                    hsTxt: p.hsN ? (p.hsSum / p.hsN).toFixed(0) + '%' : '—'
+                });
+            };
+            var finalTeamAPlayers = allVals.filter(function (p) { return p.team === team_a; }).map(fmtP).sort(function (a, b) { return b.mvpAvg - a.mvpAvg; });
+            var finalTeamBPlayers = allVals.filter(function (p) { return p.team === team_b; }).map(fmtP).sort(function (a, b) { return b.mvpAvg - a.mvpAvg; });
+            var mvpTeamA = winsA > winsB ? 'MVP' : (winsB > winsA ? 'SVP' : '');
+            var mvpTeamB = winsB > winsA ? 'MVP' : (winsA > winsB ? 'SVP' : '');
 
             var rowsHTML = '';
             var maxPlayers = Math.max(finalTeamAPlayers.length, finalTeamBPlayers.length);
-            var placeholder = { id: '-', name: '', characters: new Set(), acs: '-', k: '-', d: '-', a: '-', count: '-' };
+            var placeholder = { id: '-', name: '', characters: new Set(), acs: '-', k: '-', d: '-', a: '-', fb: '-', fd: '-', hasFd: false, adrTxt: '—', hsTxt: '—', count: '-' };
+            function tagFor(idx, lbl) {
+                if (idx !== 0 || !lbl) return '';
+                return ' <span class="badge ' + (lbl === 'MVP' ? 'badge-gold' : 'badge-blue') + '" style="font-size:10px;padding:1px 5px;vertical-align:middle;">' + lbl + '</span>';
+            }
             for (var i = 0; i < maxPlayers; i++) {
                 var pA = finalTeamAPlayers[i] || placeholder;
                 var pB = finalTeamBPlayers[i] || placeholder;
+                var extA = (hasFb ? '<td>' + pA.fb + '</td>' : '') + (hasExt ? '<td>' + (pA.hasFd ? (pA.fb - pA.fd) : '—') + '</td><td>' + pA.adrTxt + '</td><td>' + pA.hsTxt + '</td>' : '');
+                var extB = (hasFb ? '<td>' + pB.fb + '</td>' : '') + (hasExt ? '<td>' + (pB.hasFd ? (pB.fb - pB.fd) : '—') + '</td><td>' + pB.adrTxt + '</td><td>' + pB.hsTxt + '</td>' : '');
                 rowsHTML += '<tr>' +
-                    '<td class="pid"><div class="pid-id">' + esc(pA.id) + '</div><div class="pid-name">' + esc(pA.name) + '</div></td>' +
+                    '<td class="pid"><div class="pid-id">' + esc(pA.id) + (pA.id !== '-' ? tagFor(i, mvpTeamA) : '') + '</div><div class="pid-name">' + esc(pA.name) + '</div></td>' +
                     '<td>' + esc(Array.from(pA.characters).join(', ')) + '</td>' +
-                    '<td class="acs">' + pA.acs + '</td><td>' + pA.k + '</td><td>' + pA.d + '</td><td>' + pA.a + '</td><td>' + pA.count + '</td>' +
+                    '<td class="acs">' + pA.acs + '</td><td>' + pA.k + '</td><td>' + pA.d + '</td><td>' + pA.a + '</td>' + extA + '<td>' + pA.count + '</td>' +
                     '<td class="sep"></td>' +
-                    '<td class="pid"><div class="pid-id">' + esc(pB.id) + '</div><div class="pid-name">' + esc(pB.name) + '</div></td>' +
+                    '<td class="pid"><div class="pid-id">' + esc(pB.id) + (pB.id !== '-' ? tagFor(i, mvpTeamB) : '') + '</div><div class="pid-name">' + esc(pB.name) + '</div></td>' +
                     '<td>' + esc(Array.from(pB.characters).join(', ')) + '</td>' +
-                    '<td class="acs">' + pB.acs + '</td><td>' + pB.k + '</td><td>' + pB.d + '</td><td>' + pB.a + '</td><td>' + pB.count + '</td>' +
+                    '<td class="acs">' + pB.acs + '</td><td>' + pB.k + '</td><td>' + pB.d + '</td><td>' + pB.a + '</td>' + extB + '<td>' + pB.count + '</td>' +
                     '</tr>';
             }
 
@@ -460,21 +556,24 @@
                 return '<span class="score-line">' +
                     '<span class="' + (scoreA >= 13 ? 'win' : 'loss') + '">' + scoreA + '</span>:' +
                     '<span class="' + (scoreB >= 13 ? 'win' : 'loss') + '">' + scoreB + '</span>' +
-                    '<span class="smap">' + esc(match.map) + '</span></span>';
+                    '<span class="smap">' + esc(match.map) + (match.half_scores ? ' (' + esc(match.half_scores) + ')' : '') + '</span></span>';
             }).join('');
 
+            var colSpan = 7 + (hasFb ? 1 : 0) + (hasExt ? 3 : 0);
+            var extTh = (hasFb ? '<th>首杀</th>' : '') + (hasExt ? '<th title="首杀减首死">FK-FD</th><th>ADR</th><th>HS%</th>' : '');
             var modalHTML =
                 '<span class="eyebrow">Match Detail</span>' +
                 '<h3 class="modal-title" style="margin:8px 0 16px;">' + esc(team_a) + ' <span class="smoke" style="font-weight:400;">vs</span> ' + esc(team_b) + '</h3>' +
                 '<div class="table-wrap"><table class="cmp-table">' +
+                '<caption class="sr-only">比赛双方选手详细战绩</caption>' +
                 '<thead><tr>' +
-                '  <th colspan="7" class="team-head">' + esc(team_a) + '</th>' +
+                '  <th colspan="' + colSpan + '" class="team-head">' + esc(team_a) + '</th>' +
                 '  <th style="border:none;">' + scoreHTML + '</th>' +
-                '  <th colspan="7" class="team-head">' + esc(team_b) + '</th>' +
+                '  <th colspan="' + colSpan + '" class="team-head">' + esc(team_b) + '</th>' +
                 '</tr><tr>' +
-                '  <th>ID/真名</th><th>角色</th><th>ACS</th><th>K</th><th>D</th><th>A</th><th>图</th>' +
+                '  <th>ID/真名</th><th>角色</th><th>ACS</th><th>K</th><th>D</th><th>A</th>' + extTh + '<th>图</th>' +
                 '  <th class="sep"></th>' +
-                '  <th>ID/真名</th><th>角色</th><th>ACS</th><th>K</th><th>D</th><th>A</th><th>图</th>' +
+                '  <th>ID/真名</th><th>角色</th><th>ACS</th><th>K</th><th>D</th><th>A</th>' + extTh + '<th>图</th>' +
                 '</tr></thead><tbody>' + rowsHTML + '</tbody></table></div>';
             showModalWithContent(modalHTML);
         }

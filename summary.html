@@ -95,6 +95,8 @@
 
             <!-- Tab 1: stats table -->
             <section id="table-pane">
+                <!-- FEAT-05：赛季 MVP 与特色荣誉榜 -->
+                <div id="season-honors-strip" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px;" hidden></div>
                 <div class="filter-bar">
                     <button id="compare-btn" class="btn btn-ghost" type="button">选择选手对比</button>
                     <span class="smoke" style="font-size: 13px;">勾选 2–6 名选手后点击「生成对比」</span>
@@ -102,6 +104,7 @@
                 <div class="table-card">
                     <div class="table-container">
                         <table id="stats-table">
+                            <caption class="sr-only">赛季选手数据汇总表</caption>
                             <thead>
                                 <tr>
                                     <th class="checkbox-cell">对比</th>
@@ -279,14 +282,26 @@
                 initializePlayerIds().then(function () {
                     return Promise.all([
                         supabaseClient.from(getTableName('player_ids')).select('id, name, team, "group"'),
-                        supabaseClient.from(getTableName('matches')).select('*')
+                        supabaseClient.from(getTableName('matches')).select('*'),
+                        supabaseClient.from(getTableName('match_schedule'))
+                            .select('"group", team_a, team_b, match_date, result_status')
+                            .in('result_status', ['pending', 'rejected'])
+                            .then(function (r) { return r; }, function () { return { data: [] }; })
                     ]);
                 }).then(function (rs) {
                     var playersError = rs[0].error, matchesError = rs[1].error;
                     if (playersError || matchesError) throw playersError || matchesError;
 
+                    var blocked = {};
+                    ((rs[2] && !rs[2].error && rs[2].data) || []).forEach(function (x) {
+                        blocked[[x.group || '', x.team_a || '', x.team_b || '', String(x.match_date || '').slice(0, 10)].join('|')] = 1;
+                    });
+                    var cleanMatches = (rs[1].data || []).filter(function (m) {
+                        return !blocked[[m.group || '', m.team_a || '', m.team_b || '', String(m.match_date || '').slice(0, 10)].join('|')];
+                    });
+
                     allRegisteredPlayers = rs[0].data || [];
-                    processedMatchStats = processMatchData(rs[1].data || []);
+                    processedMatchStats = processMatchData(cleanMatches);
 
                     updateTeamFilter();
                     filterAndDisplayData();
@@ -307,23 +322,37 @@
                             var playerCh = match[teamKey + '_player' + p + '_ch'];
                             if (!playerId || !playerDataStr) continue;
 
-                            var stats = String(playerDataStr).split('/').map(Number);
-                            if (stats.length !== 4 || stats.some(isNaN)) continue;
+                            var pd = HWLayout.parsePlayerData(playerDataStr);
+                            if (!pd) continue;
+                            var stats = [pd.acs, pd.k, pd.d, pd.a];
 
                             var uniquePlayerKey = playerId + '::' + match.group;
                             if (!playerData[uniquePlayerKey]) {
                                 playerData[uniquePlayerKey] = {
                                     id: playerId, group: match.group,
-                                    total_stats: { kills: 0, deaths: 0, assists: 0, acs: 0, matchCount: 0, acsMatchCount: 0, totalRounds: 0 },
+                                    total_stats: {
+                                        kills: 0, deaths: 0, assists: 0, fb: 0, fd: 0, hasFd: false,
+                                        adrSum: 0, adrN: 0, hsSum: 0, hsN: 0, kastSum: 0, kastN: 0,
+                                        mvpCount: 0, svpCount: 0, ctrlMaps: 0,
+                                        acs: 0, acsWSum: 0, acsRounds: 0, matchCount: 0, acsMatchCount: 0, totalRounds: 0
+                                    },
                                     by_character: {}
                                 };
                             }
 
                             var p_stats = playerData[uniquePlayerKey].total_stats;
-                            if (stats[0] > 0) { p_stats.acs += stats[0]; p_stats.acsMatchCount++; }
+                            if (stats[0] > 0) {
+                                p_stats.acs += stats[0]; p_stats.acsMatchCount++;
+                                if (totalRounds > 0) { p_stats.acsWSum += stats[0] * totalRounds; p_stats.acsRounds += totalRounds; }
+                            }
                             p_stats.kills += stats[1];
                             p_stats.deaths += stats[2];
                             p_stats.assists += stats[3];
+                            p_stats.fb += (pd && pd.fb) || 0;
+                            if (pd && pd.hasFd) { p_stats.fd += pd.fd || 0; p_stats.hasFd = true; }
+                            if (pd && pd.adr != null) { p_stats.adrSum += pd.adr; p_stats.adrN++; }
+                            if (pd && pd.hs != null) { p_stats.hsSum += pd.hs; p_stats.hsN++; }
+                            if (pd && pd.kast != null) { p_stats.kastSum += pd.kast; p_stats.kastN++; }
                             p_stats.matchCount++;
                             p_stats.totalRounds += totalRounds;
 
@@ -333,9 +362,28 @@
                                     playerData[uniquePlayerKey].by_character[charName] = { matchCount: 0 };
                                 }
                                 playerData[uniquePlayerKey].by_character[charName].matchCount++;
+                                if (HWLayout.getAgentRole && HWLayout.getAgentRole(charName) === '控场') {
+                                    p_stats.ctrlMaps++;
+                                }
                             }
                         }
                     });
+                    /* 评选本图 MVP（胜方）与 SVP（败方） */
+                    if (score.length === 2 && !isNaN(score[0]) && !isNaN(score[1]) && score[0] !== score[1] && HWLayout.computeMvpScore) {
+                        var winK = score[0] > score[1] ? 'team_a' : 'team_b';
+                        var loseK = winK === 'team_a' ? 'team_b' : 'team_a';
+                        [[winK, 'mvpCount'], [loseK, 'svpCount']].forEach(function (pair) {
+                            var bestKey = null, bestSc = -1e9;
+                            for (var pi = 1; pi <= 5; pi++) {
+                                var pid = match[pair[0] + '_player' + pi + '_id'];
+                                var pd2 = HWLayout.parsePlayerData(match[pair[0] + '_player' + pi + '_data']);
+                                if (!pid || !pd2) continue;
+                                var scv = HWLayout.computeMvpScore(pd2);
+                                if (scv > bestSc) { bestSc = scv; bestKey = pid + '::' + match.group; }
+                            }
+                            if (bestKey && playerData[bestKey]) playerData[bestKey].total_stats[pair[1]]++;
+                        });
+                    }
                 });
                 return playerData;
             }
@@ -367,7 +415,7 @@
                         return {
                             id: player.id, name: player.name, group: player.group, team: player.team,
                             matches_played: stats.matchCount,
-                            avg_acs: stats.acsMatchCount > 0 ? stats.acs / stats.acsMatchCount : 0,
+                            avg_acs: stats.acsRounds > 0 ? stats.acsWSum / stats.acsRounds : (stats.acsMatchCount > 0 ? stats.acs / stats.acsMatchCount : 0),
                             kda: stats.deaths > 0 ? (stats.kills + stats.assists) / stats.deaths : (stats.kills + stats.assists),
                             map_k: stats.matchCount > 0 ? stats.kills / stats.matchCount : 0,
                             map_d: stats.matchCount > 0 ? stats.deaths / stats.matchCount : 0,
@@ -375,17 +423,73 @@
                             round_k: stats.totalRounds > 0 ? stats.kills / stats.totalRounds : 0,
                             round_d: stats.totalRounds > 0 ? stats.deaths / stats.totalRounds : 0,
                             round_a: stats.totalRounds > 0 ? stats.assists / stats.totalRounds : 0,
+                            fb: stats.fb || 0,
+                            fk_fd: stats.hasFd ? ((stats.fb || 0) - (stats.fd || 0)) : null,
+                            avg_adr: stats.adrN > 0 ? stats.adrSum / stats.adrN : null,
+                            avg_hs: stats.hsN > 0 ? stats.hsSum / stats.hsN : null,
+                            mvp_count: stats.mvpCount || 0,
+                            svp_count: stats.svpCount || 0,
+                            ctrl_maps: stats.ctrlMaps || 0,
+                            surv_rate: stats.totalRounds > 0 ? (1 - stats.deaths / stats.totalRounds) * 100 : 0,
                             topChars: Object.entries(matchStats.by_character).sort(function (a, b) { return b[1].matchCount - a[1].matchCount; }).slice(0, 3).map(function (e) { return e[0]; }).join('、') || 'N/A'
                         };
                     }
-                    return { id: player.id, name: player.name, group: player.group, team: player.team, matches_played: 0, avg_acs: 0, kda: 0, map_k: 0, map_d: 0, map_a: 0, round_k: 0, round_d: 0, round_a: 0, topChars: '—' };
+                    return { id: player.id, name: player.name, group: player.group, team: player.team, matches_played: 0, avg_acs: 0, kda: 0, map_k: 0, map_d: 0, map_a: 0, round_k: 0, round_d: 0, round_a: 0, fb: 0, fk_fd: null, avg_adr: null, avg_hs: null, mvp_count: 0, svp_count: 0, ctrl_maps: 0, surv_rate: 0, topChars: '—' };
                 });
                 var filteredData = combinedPlayerData.filter(function (player) {
                     var groupMatch = selectedGroup === 'all' || player.group === selectedGroup;
                     var teamMatch = selectedTeam === 'all' || player.team === selectedTeam;
                     return groupMatch && teamMatch;
                 });
+                renderSeasonHonors_(filteredData);
                 updateTable(filteredData);
+            }
+
+            function renderSeasonHonors_(rows) {
+                var host = document.getElementById('season-honors-strip');
+                if (!host) return;
+                var active = (rows || []).filter(function (r) { return r.matches_played > 0; });
+                if (!active.length) { host.hidden = true; host.innerHTML = ''; return; }
+                function topOf(list, key) {
+                    var arr = list.filter(function (x) { return x[key] != null && x[key] > 0; });
+                    if (!arr.length) return null;
+                    arr.sort(function (a, b) { return b[key] - a[key] || b.avg_acs - a.avg_acs; });
+                    return arr[0];
+                }
+                var cards = [];
+                var mvpTop = topOf(active, 'mvp_count');
+                if (mvpTop) cards.push({ tag: 'MVP 王', tone: 'var(--tone-gold)', p: mvpTop, val: mvpTop.mvp_count + ' 次 MVP' + (mvpTop.svp_count ? ' · ' + mvpTop.svp_count + ' SVP' : '') });
+                var acsTop = topOf(active, 'avg_acs');
+                if (acsTop) cards.push({ tag: '场均 ACS 王', tone: 'var(--tone-coral)', p: acsTop, val: acsTop.avg_acs.toFixed(1) + ' ACS' });
+                var fbTop = topOf(active, 'fb');
+                if (fbTop) cards.push({ tag: '首杀王', tone: 'var(--coral-pulse)', p: fbTop, val: fbTop.fb + ' 首杀' });
+                var astTop = topOf(active, 'map_a');
+                if (astTop) cards.push({ tag: '助攻王', tone: 'var(--info-blue)', p: astTop, val: astTop.map_a.toFixed(1) + ' 助/图' });
+                var ctrlTop = topOf(active, 'ctrl_maps');
+                if (ctrlTop) cards.push({ tag: '控场劳模', tone: 'var(--success-green)', p: ctrlTop, val: ctrlTop.ctrl_maps + ' 图控场' });
+                var survPool = active.filter(function (r) { return r.matches_played >= 2; });
+                var survTop = topOf(survPool.length ? survPool : active, 'surv_rate');
+                if (survTop) cards.push({ tag: '最稳生存', tone: 'var(--success-green)', p: survTop, val: survTop.surv_rate.toFixed(1) + '% 存活' });
+                var adrTop = topOf(active, 'avg_adr');
+                if (adrTop) cards.push({ tag: '火力王 (ADR)', tone: 'var(--tone-coral)', p: adrTop, val: adrTop.avg_adr.toFixed(0) + ' ADR' });
+                var hsTop = topOf(active, 'avg_hs');
+                if (hsTop) cards.push({ tag: '枪法王 (HS%)', tone: 'var(--tone-gold)', p: hsTop, val: hsTop.avg_hs.toFixed(1) + '% HS' });
+                var fkfdPool = active.filter(function (r) { return r.fk_fd != null; });
+                if (fkfdPool.length) {
+                    fkfdPool.sort(function (a, b) { return b.fk_fd - a.fk_fd; });
+                    var f0 = fkfdPool[0];
+                    cards.push({ tag: '破点王 (FK-FD)', tone: 'var(--coral-pulse)', p: f0, val: (f0.fk_fd > 0 ? '+' : '') + f0.fk_fd });
+                }
+                if (!cards.length) { host.hidden = true; return; }
+                host.hidden = false;
+                var esc = HWLayout.escHtml;
+                host.innerHTML = cards.map(function (c) {
+                    return '<a href="player.html?name=' + encodeURIComponent(c.p.name || '') + '" class="card" style="padding:12px 14px;text-decoration:none;color:inherit;display:block;">' +
+                        '<div style="font-size:11px;font-family:var(--font-mono);color:' + c.tone + ';letter-spacing:.04em;">' + esc(c.tag) + '</div>' +
+                        '<div style="font-size:15px;font-weight:600;color:var(--pure-white);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(c.p.name || c.p.id) + '</div>' +
+                        '<div style="font-size:12px;color:var(--smoke);margin-top:2px;font-family:var(--font-mono);">' + esc(c.val) + (c.p.team ? ' · ' + esc(c.p.team) : '') + '</div>' +
+                        '</a>';
+                }).join('');
             }
 
             function formatStat(value, precision) {
@@ -562,13 +666,23 @@
             function loadCompareData(selectedPlayers, season) {
                 var sb = supabaseClient;
                 return Promise.all([
-                    sb.from(season === 's5' ? 's5_player_ids' : 's6_player_ids').select('id, name, "group"'),
-                    sb.from(season === 's5' ? 's5_matches' : 's6_matches').select('*')
+                    sb.from(HWLayout.seasonTable(season, 'player_ids')).select('id, name, "group"'),
+                    sb.from(HWLayout.seasonTable(season, 'matches')).select('*'),
+                    sb.from(HWLayout.seasonTable(season, 'match_schedule'))
+                        .select('"group", team_a, team_b, match_date, result_status')
+                        .in('result_status', ['pending', 'rejected'])
+                        .then(function (r) { return r; }, function () { return { data: [] }; })
                 ]).then(function (rs) {
                     if (rs[0].error || rs[1].error) throw rs[0].error || rs[1].error;
 
                     var idsData = rs[0].data || [];
-                    var matchesData = rs[1].data || [];
+                    var blocked = {};
+                    ((rs[2] && !rs[2].error && rs[2].data) || []).forEach(function (x) {
+                        blocked[[x.group || '', x.team_a || '', x.team_b || '', String(x.match_date || '').slice(0, 10)].join('|')] = 1;
+                    });
+                    var matchesData = (rs[1].data || []).filter(function (m) {
+                        return !blocked[[m.group || '', m.team_a || '', m.team_b || '', String(m.match_date || '').slice(0, 10)].join('|')];
+                    });
                     var allPlayerData = processAllPlayerData(matchesData);
 
                     var compareResults = selectedPlayers.map(function (sp, index) {
@@ -586,7 +700,7 @@
                             var s = rawData.total_stats;
                             stats = {
                                 matches: s.matchCount,
-                                acs: s.acsMatchCount > 0 ? s.acs / s.acsMatchCount : 0,
+                                acs: s.acsRounds > 0 ? s.acsWSum / s.acsRounds : (s.acsMatchCount > 0 ? s.acs / s.acsMatchCount : 0),
                                 kda: s.deaths > 0 ? (s.kills + s.assists) / s.deaths : (s.kills + s.assists),
                                 map_k: s.kills / s.matchCount,
                                 map_d: s.deaths / s.matchCount,
@@ -625,15 +739,19 @@
                             var playerId = match[teamKey + '_player' + p + '_id'];
                             var playerDataStr = match[teamKey + '_player' + p + '_data'];
                             if (!playerId || !playerDataStr) continue;
-                            var stats = String(playerDataStr).split('/').map(Number);
-                            if (stats.length !== 4 || stats.some(isNaN)) continue;
+                            var pd = HWLayout.parsePlayerData(playerDataStr);
+                            if (!pd) continue;
+                            var stats = [pd.acs, pd.k, pd.d, pd.a];
 
                             var uniquePlayerKey = playerId + '::' + match.group;
                             if (!playerData[uniquePlayerKey]) {
-                                playerData[uniquePlayerKey] = { id: playerId, group: match.group, total_stats: { kills: 0, deaths: 0, assists: 0, acs: 0, matchCount: 0, acsMatchCount: 0, totalRounds: 0 } };
+                                playerData[uniquePlayerKey] = { id: playerId, group: match.group, total_stats: { kills: 0, deaths: 0, assists: 0, acs: 0, acsWSum: 0, acsRounds: 0, matchCount: 0, acsMatchCount: 0, totalRounds: 0 } };
                             }
                             var p_stats = playerData[uniquePlayerKey].total_stats;
-                            if (stats[0] > 0) { p_stats.acs += stats[0]; p_stats.acsMatchCount++; }
+                            if (stats[0] > 0) {
+                                p_stats.acs += stats[0]; p_stats.acsMatchCount++;
+                                if (totalRounds > 0) { p_stats.acsWSum += stats[0] * totalRounds; p_stats.acsRounds += totalRounds; }
+                            }
                             p_stats.kills += stats[1];
                             p_stats.deaths += stats[2];
                             p_stats.assists += stats[3];
@@ -654,7 +772,7 @@
                         if (stats.matchCount === 0 || stats.totalRounds === 0) continue;
                         groupPlayersForRank.push({
                             id: p.id,
-                            acs: stats.acsMatchCount > 0 ? stats.acs / stats.acsMatchCount : 0,
+                            acs: stats.acsRounds > 0 ? stats.acsWSum / stats.acsRounds : (stats.acsMatchCount > 0 ? stats.acs / stats.acsMatchCount : 0),
                             k_round: stats.kills / stats.totalRounds,
                             a_round: stats.assists / stats.totalRounds,
                             survival_rate: 1 - (stats.deaths / stats.totalRounds),
@@ -676,8 +794,25 @@
             function drawRadarChart(results) {
                 var canvas = document.getElementById('compare-radar-chart');
                 var ctx = canvas.getContext('2d');
-                var gridColor = 'rgba(255, 255, 255, 0.08)';
-                var pointLabelsColor = '#9c9c9d';
+                var isLight = document.documentElement.getAttribute('data-theme') === 'light';
+                var gridColor = isLight ? 'rgba(17, 24, 39, 0.14)' : 'rgba(255, 255, 255, 0.10)';
+                var pointLabelsColor = isLight ? '#374151' : '#9c9c9d';
+
+                /* BIZ-10：跨组对比时明确标注雷达图百分位口径 */
+                var uniqGroups = Array.from(new Set((results || []).map(function (r) { return r.group; }).filter(Boolean)));
+                var noteEl = document.getElementById('compare-cross-group-note');
+                if (!noteEl && canvas && canvas.parentNode) {
+                    noteEl = document.createElement('p');
+                    noteEl.id = 'compare-cross-group-note';
+                    noteEl.className = 'smoke';
+                    noteEl.style.cssText = 'font-size:12px; text-align:center; margin:8px 0 0;';
+                    canvas.parentNode.appendChild(noteEl);
+                }
+                if (noteEl) {
+                    noteEl.textContent = uniqGroups.length > 1
+                        ? '提示：当前为跨组对比（' + uniqGroups.join(' / ') + '），雷达图百分位按各选手所在组别分别计算；具体数值（ACS 按回合加权）见下方对比表。'
+                        : '说明：雷达图百分位基于同组别选手排名，ACS 按回合加权平均计算。';
+                }
 
                 if (myRadarChart) myRadarChart.destroy();
 
@@ -712,6 +847,9 @@
                     }
                 });
             }
+            window.addEventListener('hw:theme', function () {
+                if (window.chartDataToDraw && window.chartDataToDraw.length) drawRadarChart(window.chartDataToDraw);
+            });
 
             function renderCompareTable(results) {
                 var thead = document.getElementById('compare-table-head');

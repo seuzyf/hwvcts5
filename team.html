@@ -17,9 +17,23 @@
     .tm-player .nm { font-weight: 600; color: var(--pure-white); }
     .tm-player .sub { font-size: 12px; color: var(--smoke); }
     .tm-stats { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 6px; }
-    .tm-stat { background: var(--graphite); border-radius: 10px; padding: 12px 18px; text-align: center; }
+    .tm-stat { background: var(--graphite); border-radius: 10px; padding: 12px 18px; text-align: center; min-width: 106px; }
     .tm-stat b { display: block; font-size: 22px; color: var(--pure-white); font-family: var(--font-mono); }
     .tm-stat span { font-size: 12px; color: var(--smoke); }
+    .tm-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .tm-agents { display: inline-flex; gap: 4px; flex-wrap: wrap; margin-left: 6px; vertical-align: middle; }
+    .tm-agent-chip { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--graphite); color: var(--ash); border: 1px solid var(--border); }
+    .tm-grid-2 { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; }
+    @media (max-width: 820px) { .tm-grid-2 { grid-template-columns: 1fr; } }
+    .tm-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .tm-tbl th, .tm-tbl td { padding: 8px 8px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+    .tm-tbl th { font-size: 11px; color: var(--smoke); font-family: var(--font-mono); font-weight: 500; }
+    .tm-tbl .num { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .tm-bar { display: inline-block; width: 52px; height: 6px; border-radius: 999px; background: var(--graphite); overflow: hidden; vertical-align: middle; margin-right: 6px; }
+    .tm-bar i { display: block; height: 100%; border-radius: 999px; background: var(--success-green); }
+    .tm-role-row { display: grid; grid-template-columns: 44px 1fr 78px; align-items: center; gap: 10px; font-size: 12.5px; margin-bottom: 8px; }
+    .tm-role-track { height: 8px; border-radius: 999px; background: var(--graphite); overflow: hidden; }
+    .tm-role-fill { height: 100%; border-radius: 999px; }
   </style>
 </head>
 <body data-page="team">
@@ -30,12 +44,15 @@
         <h1 class="page-title" id="tm-title">战队</h1>
         <p class="page-sub" id="tm-sub">—</p>
       </div>
-      <a class="btn btn-ghost" href="players.html">← 数据中心</a>
+      <div class="tm-actions">
+        <select id="tm-season" class="input" aria-label="切换赛季" style="width:auto; min-width:120px; margin:0;"></select>
+        <a class="btn btn-ghost" href="players.html">← 数据中心</a>
+      </div>
     </header>
     <div id="event-bar" hidden></div>
 
     <section class="card">
-      <div class="block-head"><h2>战绩</h2></div>
+      <div class="block-head"><h2>战绩概览</h2><span class="smoke" style="font-size:12px;">区分大场（赛程系列赛）与小图（单图）</span></div>
       <div class="tm-stats" id="tm-stats"><div class="sk-loader inline"><div class="sk"></div><div class="sk"></div><div class="sk"></div><span class="sr-only">正在加载队伍数据</span></div></div>
     </section>
 
@@ -44,8 +61,23 @@
       <div class="tm-roster" id="tm-roster"></div>
     </section>
 
+    <div class="tm-grid-2 mt-16">
+      <section class="card">
+        <div class="block-head"><h2>地图池胜率与半场表现</h2><span class="smoke" style="font-size:12px;">赛前 BP 参考</span></div>
+        <div id="tm-maps" style="overflow-x:auto;"></div>
+      </section>
+      <section class="card">
+        <div class="block-head"><h2>定位分布与常用英雄</h2><span class="smoke" style="font-size:12px;">按单图出场统计</span></div>
+        <div id="tm-roles"></div>
+        <div id="tm-agents-tbl" style="overflow-x:auto; margin-top:12px;"></div>
+      </section>
+    </div>
+
     <section class="card mt-16">
-      <div class="block-head"><h2>近期比赛</h2></div>
+      <div class="block-head">
+        <h2>近期单图记录</h2>
+        <a id="tm-matches-link" class="btn btn-ghost btn-sm" href="matches.html">查看全部赛果 →</a>
+      </div>
       <div id="tm-recent"><div class="sk-loader"><div class="sk"></div><div class="sk"></div><span class="sr-only">正在加载最近比赛</span></div></div>
     </section>
   </div></main>
@@ -61,11 +93,270 @@
   var params = null;
   try { params = new URLSearchParams(window.location.search); } catch (e) {}
   var teamName = params ? (params.get('name') || '') : '';
-  var season = (params && params.get('season')) || 's6';
-  season = String(season).toLowerCase();
-  if (season !== 's5') season = 's6';
+  var season = HWLayout.validSeasonKey((params && params.get('season')) || 's6');
+
+  function populateSeasonSelect() {
+    var sel = document.getElementById('tm-season');
+    if (!sel) return;
+    HWLayout.getSeasons().then(function (list) {
+      var rows = (list && list.length) ? list.slice().reverse() : [
+        { season_key: 's6', name: '第六赛季' },
+        { season_key: 's5', name: '第五赛季' }
+      ];
+      if (!rows.some(function (r) { return String(r.season_key).toLowerCase() === season; })) {
+        rows.unshift({ season_key: season, name: season.toUpperCase() + ' 赛季' });
+      }
+      sel.innerHTML = rows.map(function (r) {
+        var sk = HWLayout.validSeasonKey(r.season_key);
+        return '<option value="' + esc(sk) + '"' + (sk === season ? ' selected' : '') + '>' +
+          esc(r.name || (sk.toUpperCase() + ' 赛季')) + '</option>';
+      }).join('');
+      sel.addEventListener('change', function () {
+        season = HWLayout.validSeasonKey(sel.value);
+        try {
+          var next = new URLSearchParams(window.location.search);
+          next.set('season', season);
+          history.replaceState(null, '', window.location.pathname + '?' + next.toString());
+        } catch (e) {}
+        loadTeam();
+      });
+    });
+  }
+
+  function loadTeam() {
+    var sb = HWAuth.getClient();
+    var mT = HWLayout.seasonTable(season, 'matches');
+    var pT = HWLayout.seasonTable(season, 'player_ids');
+    var sT = HWLayout.seasonTable(season, 'player_stats');
+    var schT = HWLayout.seasonTable(season, 'match_schedule');
+    var allLink = document.getElementById('tm-matches-link');
+    if (allLink) allLink.href = 'matches.html?season=' + encodeURIComponent(season);
+
+    Promise.all([
+      sb.from(pT).select('id, name, team, "group"'),
+      sb.from(mT).select('*'),
+      sb.from(sT).select('player_name, game_id, role').then(function (r) { return r; }, function () { return { data: [] }; }),
+      sb.from(schT).select('id, "group", team_a, team_b, score_a, score_b, match_date, result_status').then(function (r) { return r; }, function () { return { data: [] }; })
+    ]).then(function (rs) {
+      var roster = (rs[0] && !rs[0].error && rs[0].data) || [];
+      var matchesRaw = (rs[1] && !rs[1].error && rs[1].data) || [];
+      var statsMap = {};
+      ((rs[2] && !rs[2].error && rs[2].data) || []).forEach(function (s) {
+        if (s && s.player_name) statsMap[s.player_name] = s;
+      });
+      var schedules = (rs[3] && !rs[3].error && rs[3].data) || [];
+
+      /* 过滤待确认 / 已驳回对阵，保证战绩口径一致 */
+      var blockedKeys = {};
+      schedules.forEach(function (x) {
+        if (x && (x.result_status === 'pending' || x.result_status === 'rejected')) {
+          blockedKeys[[x.group || '', x.team_a || '', x.team_b || '', String(x.match_date || '').slice(0, 10)].join('|')] = 1;
+        }
+      });
+      var matches = matchesRaw.filter(function (m) {
+        return !blockedKeys[[m.group || '', m.team_a || '', m.team_b || '', String(m.match_date || '').slice(0, 10)].join('|')];
+      });
+
+      /* 大场战绩（来自 *_match_schedule） */
+      var seriesW = 0, seriesL = 0, seriesT = 0;
+      schedules.forEach(function (fx) {
+        if (!fx || (fx.team_a !== teamName && fx.team_b !== teamName)) return;
+        if (fx.result_status === 'pending' || fx.result_status === 'rejected') return;
+        if (fx.score_a == null || fx.score_b == null) return;
+        var sa = Number(fx.score_a), sbv = Number(fx.score_b);
+        if (isNaN(sa) || isNaN(sbv) || (sa === 0 && sbv === 0)) return;
+        var isA = fx.team_a === teamName;
+        var myS = isA ? sa : sbv, opS = isA ? sbv : sa;
+        if (myS > opS) seriesW++;
+        else if (myS < opS) seriesL++;
+        else seriesT++;
+      });
+      var seriesTotal = seriesW + seriesL + seriesT;
+
+      /* 小图战绩与回合得失差（来自 *_matches） */
+      var mine = roster.filter(function (p) { return p.team === teamName; });
+      var games = matches.filter(function (m) { return m.team_a === teamName || m.team_b === teamName; });
+      games.sort(function (a, b) { return new Date(b.match_date || 0) - new Date(a.match_date || 0); });
+
+      var mapW = 0, mapL = 0, roundsFor = 0, roundsAgainst = 0, finishedMaps = 0;
+      var byMap = {}, byAgent = {}, byRole = { '决斗': 0, '先锋': 0, '控场': 0, '哨卫': 0 };
+      var atkW = 0, atkT = 0, defW = 0, defT = 0;
+      games.forEach(function (m) {
+        var isA = m.team_a === teamName;
+        var mapKey = m.map ? String(m.map).trim().replace(/^幽邃地库$/, '幽邃地窟').replace(/^避风港$/, '隐世修所') : '未知地图';
+        var sc = String(m.score || '').split(/[/:：]/).map(Number);
+        var hasSc = sc.length === 2 && !isNaN(sc[0]) && !isNaN(sc[1]) && !(sc[0] === 0 && sc[1] === 0);
+        var mineScore = hasSc ? (isA ? sc[0] : sc[1]) : 0;
+        var oppScore = hasSc ? (isA ? sc[1] : sc[0]) : 0;
+        var won = hasSc && mineScore > oppScore;
+        var lost = hasSc && mineScore < oppScore;
+        if (hasSc) {
+          finishedMaps++;
+          roundsFor += mineScore; roundsAgainst += oppScore;
+          if (won) mapW++; else if (lost) mapL++;
+        }
+        var mp = byMap[mapKey] = byMap[mapKey] || { map: mapKey, n: 0, w: 0, l: 0, rf: 0, ra: 0, aw: 0, at: 0, dw: 0, dt: 0 };
+        mp.n++;
+        if (hasSc) { mp.rf += mineScore; mp.ra += oppScore; if (won) mp.w++; else if (lost) mp.l++; }
+
+        /* 攻防半场统计（half_scores = 'h1a:h1b/h2a:h2b' + first_atk = 'a'|'b'） */
+        if (m.half_scores && (m.first_atk === 'a' || m.first_atk === 'b')) {
+          var hp = String(m.half_scores).split('/');
+          var h1 = (hp[0] || '').split(':').map(Number), h2 = (hp[1] || '').split(':').map(Number);
+          var weAtkFirst = (isA && m.first_atk === 'a') || (!isA && m.first_atk === 'b');
+          if (h1.length === 2 && !isNaN(h1[0]) && !isNaN(h1[1])) {
+            var my1 = isA ? h1[0] : h1[1], op1 = isA ? h1[1] : h1[0];
+            if (weAtkFirst) { mp.aw += my1; mp.at += my1 + op1; atkW += my1; atkT += my1 + op1; }
+            else { mp.dw += my1; mp.dt += my1 + op1; defW += my1; defT += my1 + op1; }
+          }
+          if (h2.length === 2 && !isNaN(h2[0]) && !isNaN(h2[1])) {
+            var my2 = isA ? h2[0] : h2[1], op2 = isA ? h2[1] : h2[0];
+            if (weAtkFirst) { mp.dw += my2; mp.dt += my2 + op2; defW += my2; defT += my2 + op2; }
+            else { mp.aw += my2; mp.at += my2 + op2; atkW += my2; atkT += my2 + op2; }
+          }
+        }
+
+        var myKey = isA ? 'team_a' : 'team_b';
+        for (var pi = 1; pi <= 5; pi++) {
+          var ch = m[myKey + '_player' + pi + '_ch'];
+          if (!ch || !String(ch).trim()) continue;
+          var ag = String(ch).trim();
+          var aRec = byAgent[ag] = byAgent[ag] || { agent: ag, role: (HWLayout.getAgentRole && HWLayout.getAgentRole(ag)) || '', n: 0, w: 0, l: 0 };
+          aRec.n++;
+          if (won) aRec.w++; else if (lost) aRec.l++;
+          if (aRec.role && byRole[aRec.role] != null) byRole[aRec.role]++;
+        }
+      });
+      var rDiff = roundsFor - roundsAgainst;
+      var rDiffStr = (rDiff > 0 ? '+' : '') + rDiff;
+
+      /* 渲染地图池胜率表 */
+      var mapList = Object.values(byMap).sort(function (a, b) { return b.n - a.n || (b.w - b.l) - (a.w - a.l); });
+      var mapsHost = document.getElementById('tm-maps');
+      if (mapsHost) {
+        if (!mapList.length) {
+          mapsHost.innerHTML = '<div class="empty-state">暂无地图出场记录</div>';
+        } else {
+          var hasHalfAny = atkT > 0 || defT > 0;
+          mapsHost.innerHTML = '<table class="tm-tbl"><caption class="sr-only">战队地图池胜率</caption><thead><tr>' +
+            '<th>地图</th><th class="num">场次</th><th class="num">胜-负</th><th class="num">胜率</th><th class="num">回合净胜</th>' +
+            (hasHalfAny ? '<th class="num">进攻胜率</th><th class="num">防守胜率</th>' : '') +
+            '</tr></thead><tbody>' +
+            mapList.map(function (mp) {
+              var dec = mp.w + mp.l;
+              var wr = dec ? Math.round(mp.w / dec * 100) : 0;
+              var diff = mp.rf - mp.ra;
+              var diffTxt = (diff > 0 ? '+' : '') + diff;
+              var aTxt = mp.at ? Math.round(mp.aw / mp.at * 100) + '%' : '—';
+              var dTxt = mp.dt ? Math.round(mp.dw / mp.dt * 100) + '%' : '—';
+              return '<tr><td style="color:var(--pure-white);font-weight:500;">' + esc(mp.map) + '</td>' +
+                '<td class="num">' + mp.n + '</td>' +
+                '<td class="num">' + mp.w + '-' + mp.l + '</td>' +
+                '<td class="num"><span class="tm-bar"><i style="width:' + wr + '%;background:' + (wr >= 50 ? 'var(--success-green)' : 'var(--tone-coral)') + ';"></i></span>' + (dec ? wr + '%' : '—') + '</td>' +
+                '<td class="num" style="color:' + (diff > 0 ? 'var(--success-green)' : diff < 0 ? 'var(--tone-coral)' : 'var(--smoke)') + ';">' + diffTxt + '</td>' +
+                (hasHalfAny ? '<td class="num">' + aTxt + '</td><td class="num">' + dTxt + '</td>' : '') +
+                '</tr>';
+            }).join('') + '</tbody></table>' +
+            (!hasHalfAny ? '<p class="smoke" style="font-size:11.5px;margin:8px 0 0;">提示：在数据台展开「半场/扩展」录入上下半场比分后，将自动展示攻防半场胜率。</p>' : '');
+        }
+      }
+
+      /* 渲染定位分布与常用英雄 */
+      var rolesHost = document.getElementById('tm-roles');
+      var agHost = document.getElementById('tm-agents-tbl');
+      var totalPicks = Object.keys(byRole).reduce(function (s, k) { return s + byRole[k]; }, 0);
+      if (rolesHost) {
+        if (!totalPicks) {
+          rolesHost.innerHTML = '<div class="empty-state">暂无英雄选择记录</div>';
+        } else {
+          rolesHost.innerHTML = (HWLayout.VALORANT_ROLES || ['决斗', '先锋', '控场', '哨卫']).map(function (r) {
+            var cnt = byRole[r] || 0;
+            var pct = totalPicks ? Math.round(cnt / totalPicks * 100) : 0;
+            var col = (HWLayout.VALORANT_ROLE_META && HWLayout.VALORANT_ROLE_META[r] && HWLayout.VALORANT_ROLE_META[r].color) || 'var(--coral-pulse)';
+            return '<div class="tm-role-row"><span>' + esc(r) + '</span>' +
+              '<div class="tm-role-track"><div class="tm-role-fill" style="width:' + pct + '%;background:' + col + ';"></div></div>' +
+              '<span style="text-align:right;font-family:var(--font-mono);color:var(--ash);">' + cnt + ' 次 · ' + pct + '%</span></div>';
+          }).join('');
+        }
+      }
+      if (agHost) {
+        var agList = Object.values(byAgent).sort(function (a, b) { return b.n - a.n || b.w - a.w; }).slice(0, 8);
+        agHost.innerHTML = agList.length
+          ? '<table class="tm-tbl"><caption class="sr-only">战队常用英雄</caption><thead><tr><th>英雄</th><th>定位</th><th class="num">出场</th><th class="num">胜率</th></tr></thead><tbody>' +
+            agList.map(function (a) {
+              var dec = a.w + a.l;
+              return '<tr><td style="color:var(--pure-white);">' + esc(a.agent) + '</td><td class="smoke">' + esc(a.role || '—') + '</td>' +
+                '<td class="num">' + a.n + '</td><td class="num">' + (dec ? Math.round(a.w / dec * 100) + '%' : '—') + '</td></tr>';
+            }).join('') + '</tbody></table>'
+          : '';
+      }
+
+      document.getElementById('tm-sub').textContent =
+        season.toUpperCase() + ' 赛季 · ' + mine.length + ' 名选手 · ' +
+        seriesTotal + ' 个大场 · ' + games.length + ' 张小图';
+
+      document.getElementById('tm-stats').innerHTML =
+        '<div class="tm-stat"><b>' + seriesW + ' - ' + seriesL + (seriesT ? ' - ' + seriesT : '') + '</b><span>大场 胜-负</span></div>' +
+        '<div class="tm-stat"><b>' + ((seriesW + seriesL) ? Math.round(seriesW / (seriesW + seriesL) * 100) : 0) + '%</b><span>大场胜率</span></div>' +
+        '<div class="tm-stat"><b>' + mapW + ' - ' + mapL + '</b><span>小图 胜-负</span></div>' +
+        '<div class="tm-stat"><b>' + (finishedMaps ? Math.round(mapW / finishedMaps * 100) : 0) + '%</b><span>小图胜率</span></div>' +
+        '<div class="tm-stat"><b>' + roundsFor + ':' + roundsAgainst + ' (' + rDiffStr + ')</b><span>回合 得:失 (净胜)</span></div>' +
+        (atkT > 0 ? '<div class="tm-stat"><b>' + Math.round(atkW / atkT * 100) + '%</b><span>进攻回合胜率</span></div>' : '') +
+        (defT > 0 ? '<div class="tm-stat"><b>' + Math.round(defW / defT * 100) + '%</b><span>防守回合胜率</span></div>' : '');
+
+      document.getElementById('tm-roster').innerHTML = mine.length
+        ? mine.map(function (p) {
+            var st = statsMap[p.name] || {};
+            var idText = st.game_id ? esc(st.game_id) : '未绑定游戏 ID';
+            var roleTag = st.role === '队长' ? ' · 队长' : '';
+            return '<div class="card tm-player">' +
+              '<span class="icon-circle" style="width:38px;height:38px;font-size:16px;">' + esc(String(p.name || '?').charAt(0)) + '</span>' +
+              '<span><span class="nm"><a href="player.html?name=' + encodeURIComponent(p.name || '') + '" style="color:inherit;">' + esc(p.name || '—') + '</a></span>' +
+              '<span class="sub" style="display:block;">' + esc(p.group || '未分组') + roleTag + ' · ' + idText + '</span></span>' +
+              '</div>';
+          }).join('')
+        : '<div class="empty-state">该战队本赛季暂无花名册</div>';
+
+      document.getElementById('tm-recent').innerHTML = games.length
+        ? '<div class="list">' + games.slice(0, 12).map(function (m) {
+            var sc = String(m.score || '—');
+            var isA = m.team_a === teamName;
+            var myKey = isA ? 'team_a' : 'team_b';
+            var agents = [];
+            for (var i = 1; i <= 5; i++) {
+              var ch = m[myKey + '_player' + i + '_ch'];
+              if (ch && String(ch).trim()) agents.push(String(ch).trim());
+            }
+            var agentsHtml = agents.length
+              ? '<span class="tm-agents">' + agents.map(function (a) { return '<span class="tm-agent-chip">' + esc(a) + '</span>'; }).join('') + '</span>'
+              : '';
+            var mapName = m.map ? String(m.map).replace(/^幽邃地库$/, '幽邃地窟') : '';
+            var mapBadge = mapName ? '<span class="badge badge-quiet" style="margin-right:6px;">' + esc(mapName) + '</span>' : '';
+            var mineScore = '—', oppScore = '—';
+            var raw = String(m.score || '').split(/[/:：]/).map(Number);
+            if (raw.length === 2 && !isNaN(raw[0]) && !isNaN(raw[1]) && !(raw[0] === 0 && raw[1] === 0)) {
+              mineScore = isA ? raw[0] : raw[1];
+              oppScore = isA ? raw[1] : raw[0];
+            }
+            var tag = (mineScore !== '—' && oppScore !== '—')
+              ? (mineScore > oppScore ? '<span class="badge badge-green">胜</span>' : mineScore < oppScore ? '<span class="badge badge-quiet">负</span>' : '<span class="badge badge-quiet">平</span>')
+              : '<span class="badge badge-blue">未开始</span>';
+            var detailHref = 'matches.html?season=' + encodeURIComponent(season) + (m.group ? '&group=' + encodeURIComponent(m.group) : '');
+            return '<a class="list-item" href="' + detailHref + '" style="text-decoration:none; color:inherit;">' +
+              '<span class="li-icon">' + HWLayout.ico('trophy', 15) + '</span>' +
+              '<span class="li-main"><span class="li-title">' + mapBadge + esc(m.team_a) + ' ' + esc(sc) + ' ' + esc(m.team_b) + '</span>' +
+              '<span class="li-sub">' + esc(m.group || '') + (m.stage ? ' · ' + esc(m.stage) : '') + ' · ' +
+              esc(m.match_date ? String(m.match_date).slice(0, 10) : '') + agentsHtml + '</span></span>' +
+              '<span class="li-end">' + tag + '</span></a>';
+          }).join('') + '</div>'
+        : '<div class="empty-state">本赛季暂无单图记录</div>';
+    }).catch(function (e) {
+      document.getElementById('tm-sub').textContent = '加载失败：' + ((e && e.message) || e);
+    });
+  }
 
   document.addEventListener('DOMContentLoaded', function () {
+    populateSeasonSelect();
     if (!teamName) {
       document.getElementById('tm-sub').textContent = '缺少战队参数（?name=）';
       document.getElementById('tm-stats').innerHTML = '';
@@ -76,77 +367,8 @@
     }
     document.title = teamName + ' · 战队 · HWVCTS';
     document.getElementById('tm-title').textContent = teamName;
-
-    var sb = HWAuth.getClient();
-    var mT = season + '_matches';
-    var pT = season + '_player_ids';
-
     HWLayout.resolveEvent().then(function (ev) { HWLayout.eventBar({ event: ev }); });
-
-    Promise.all([
-      sb.from(pT).select('id, name, team, "group"'),
-      sb.from(mT).select('*')
-    ]).then(function (rs) {
-      var roster = (rs[0] && !rs[0].error && rs[0].data) || [];
-      var matches = (rs[1] && !rs[1].error && rs[1].data) || [];
-      var mine = roster.filter(function (p) { return p.team === teamName; });
-      var games = matches.filter(function (m) { return m.team_a === teamName || m.team_b === teamName; });
-      games.sort(function (a, b) { return new Date(b.match_date || 0) - new Date(a.match_date || 0); });
-
-      var wins = 0, losses = 0, roundsFor = 0, roundsAgainst = 0, finished = 0;
-      games.forEach(function (m) {
-        var sc = String(m.score || '').split(/[/:：]/).map(Number);
-        if (sc.length !== 2 || isNaN(sc[0]) || isNaN(sc[1]) || (sc[0] === 0 && sc[1] === 0)) return;
-        finished++;
-        var isA = m.team_a === teamName;
-        var mineScore = isA ? sc[0] : sc[1];
-        var oppScore = isA ? sc[1] : sc[0];
-        roundsFor += mineScore; roundsAgainst += oppScore;
-        if (mineScore > oppScore) wins++; else if (mineScore < oppScore) losses++;
-      });
-
-      document.getElementById('tm-sub').textContent =
-        season.toUpperCase() + ' 赛季 · ' + mine.length + ' 名选手 · ' + games.length + ' 场比赛';
-
-      document.getElementById('tm-stats').innerHTML =
-        '<div class="tm-stat"><b>' + wins + '</b><span>胜</span></div>' +
-        '<div class="tm-stat"><b>' + losses + '</b><span>负</span></div>' +
-        '<div class="tm-stat"><b>' + (finished ? Math.round(wins / finished * 100) : 0) + '%</b><span>胜率</span></div>' +
-        '<div class="tm-stat"><b>' + roundsFor + ':' + roundsAgainst + '</b><span>回合 得:失</span></div>';
-
-      document.getElementById('tm-roster').innerHTML = mine.length
-        ? mine.map(function (p) {
-            return '<div class="card tm-player">' +
-              '<span class="icon-circle" style="width:38px;height:38px;font-size:16px;">' + esc(String(p.name || '?').charAt(0)) + '</span>' +
-              '<span><span class="nm"><a href="player.html?name=' + encodeURIComponent(p.name || '') + '" style="color:inherit;">' + esc(p.name || '—') + '</a></span>' +
-              '<span class="sub" style="display:block;">' + esc(p.group || '未分组') + ' · ID ' + esc(String(p.id)) + '</span></span>' +
-              '</div>';
-          }).join('')
-        : '<div class="empty-state">该战队本赛季暂无花名册</div>';
-
-      document.getElementById('tm-recent').innerHTML = games.length
-        ? '<div class="list">' + games.slice(0, 8).map(function (m) {
-            var sc = String(m.score || '—');
-            var isA = m.team_a === teamName;
-            var mineScore = '—', oppScore = '—';
-            var raw = String(m.score || '').split(/[/:：]/).map(Number);
-            if (raw.length === 2 && !isNaN(raw[0]) && !isNaN(raw[1])) {
-              mineScore = isA ? raw[0] : raw[1];
-              oppScore = isA ? raw[1] : raw[0];
-            }
-            var tag = (mineScore !== '—' && oppScore !== '—')
-              ? (mineScore > oppScore ? '<span class="badge badge-green">胜</span>' : mineScore < oppScore ? '<span class="badge badge-quiet">负</span>' : '<span class="badge badge-quiet">平</span>')
-              : '<span class="badge badge-blue">未开始</span>';
-            return '<div class="list-item" style="cursor:default;">' +
-              '<span class="li-icon">' + HWLayout.ico('trophy', 15) + '</span>' +
-              '<span class="li-main"><span class="li-title">' + esc(m.team_a) + ' ' + esc(sc) + ' ' + esc(m.team_b) + '</span>' +
-              '<span class="li-sub">' + esc(m.group || '') + ' · ' + esc(m.match_date ? String(m.match_date).slice(0, 10) : '') + '</span></span>' +
-              '<span class="li-end">' + tag + '</span></div>';
-          }).join('') + '</div>'
-        : '<div class="empty-state">本赛季暂无比赛记录</div>';
-    }).catch(function (e) {
-      document.getElementById('tm-sub').textContent = '加载失败：' + ((e && e.message) || e);
-    });
+    loadTeam();
   });
 })();
 </script>
