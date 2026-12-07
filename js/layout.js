@@ -60,6 +60,7 @@
   ];
 
   var FOOTER_LINKS = [
+    { href: 'veto.html', label: '地图 BP 工具' },
     { href: 'game.html', label: '剧情模式' }
   ];
 
@@ -67,6 +68,7 @@
     { page: 'events',   href: 'events.html?open={id}', label: '概况' },
     { page: 'register', href: 'register.html?event={id}', label: '报名' },
     { page: 'schedule', href: 'schedule.html?event={id}', label: '赛程' },
+    { page: 'veto',     href: 'veto.html?event={id}',     label: '地图 BP' },
     { page: 'matches',  href: 'matches.html?event={id}',  label: '比赛' },
     { page: 'summary',  href: 'summary.html?event={id}',  label: '数据' },
     { page: 'betting',  href: 'betting.html?event={id}',  label: '竞猜' },
@@ -189,10 +191,17 @@
       '  <button class="theme-toggle" id="nav-theme-btn" type="button" aria-label="切换浅色/深色模式" title="浅色 / 深色模式">' +
             SUN_SVG + MOON_SVG +
       '  </button>' +
+      '  <button type="button" class="nav-search-btn" id="nav-search-btn" aria-label="全站快速搜索 (Ctrl+K)" title="全站快速搜索 (Ctrl+K / ⌘K)">' +
+      '    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>' +
+      '    <span class="qs-txt">搜索</span><kbd>⌘K</kbd>' +
+      '  </button>' +
       '  <span id="nav-auth"></span>' +
       '</div>' +
       '<div class="bell-panel" id="nav-bell-panel" hidden></div>';
     document.body.appendChild(nav);
+
+    var searchBtn = document.getElementById('nav-search-btn');
+    if (searchBtn) searchBtn.addEventListener('click', openQuickSearch);
 
     var themeBtn = document.getElementById('nav-theme-btn');
     if (themeBtn) {
@@ -2427,8 +2436,132 @@
       });
     }
     document.addEventListener('hw:admin', function () { renderAuth(); });
+    /* 全站：⌘K / Ctrl+K 快速搜索选手、队伍、活动与页面 */
+    document.addEventListener('keydown', function (e) {
+      if ((e.metaKey || e.ctrlKey) && String(e.key || '').toLowerCase() === 'k') {
+        e.preventDefault();
+        openQuickSearch();
+      }
+    });
+    /* PWA 离线外壳注册（仅 https / localhost，测试环境静默跳过） */
+    try {
+      if (typeof navigator !== 'undefined' && navigator.serviceWorker &&
+          (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1') &&
+          !/example\.test$/i.test(location.hostname)) {
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('./sw.js').catch(function () {});
+        });
+      }
+    } catch (e) {}
     /* 全站：窗口聚焦 / 回前台时让数据库里的活动状态追上时间（10 分钟节流，失败静默） */
     autoSyncStatuses();
+  }
+
+  var _qsCache = null;
+  var _qsStatic = [
+    { kind: '页面', title: '主页', sub: '赛事总览', href: 'index.html' },
+    { kind: '页面', title: '活动中心', sub: '全部赛季与赛事活动', href: 'events.html' },
+    { kind: '页面', title: '在线地图 BP（Veto）', sub: 'BO1 / BO3 / BO5 禁选与选边', href: 'veto.html' },
+    { kind: '页面', title: '赛程与积分榜', sub: '小组赛 / 淘汰赛对阵', href: 'schedule.html' },
+    { kind: '页面', title: '比赛记录', sub: '单图战绩、半场比分与 MVP', href: 'matches.html' },
+    { kind: '页面', title: '数据中心 · 选手', sub: '历届选手档案与对比', href: 'players.html' },
+    { kind: '页面', title: '赛季数据汇总', sub: '榜单、对比与赛季荣誉', href: 'summary.html' },
+    { kind: '页面', title: '积分竞猜', sub: '胜负预测、趣味盘口与连胜榜', href: 'betting.html' },
+    { kind: '页面', title: '在线分队抽签', sub: '队长选人与位置平衡提示', href: 'draft.html' },
+    { kind: '页面', title: '赛果录入数据台', sub: '队长 / 管理员录入战绩', href: 'manage.html' },
+    { kind: '页面', title: '积分商店', sub: '兑换周边与虚拟权益', href: 'shop.html' },
+    { kind: '页面', title: '管理后台', sub: '审批、账号与赛季维护', href: 'admin.html' }
+  ];
+
+  function loadQuickSearchIndex_() {
+    if (_qsCache) return Promise.resolve(_qsCache);
+    var client = supa();
+    if (!client) return Promise.resolve(_qsStatic.slice());
+    return Promise.all([
+      client.from('events').select('id, name, short_name, season_key, status').order('id', { ascending: false }).limit(30).then(function (r) { return (r && r.data) || []; }, function () { return []; }),
+      client.from('s6_player_ids').select('name, team, "group"').limit(300).then(function (r) { return (r && r.data) || []; }, function () { return []; }),
+      client.from('reg_profiles').select('real_name, game_id').limit(300).then(function (r) { return (r && r.data) || []; }, function () { return []; })
+    ]).then(function (arr) {
+      var items = _qsStatic.slice();
+      var seenTeam = {}, seenPlayer = {};
+      arr[0].forEach(function (ev) {
+        items.push({ kind: '活动', title: ev.name || ev.short_name || ('活动 #' + ev.id), sub: (ev.season_key || '').toUpperCase(), href: 'events.html?open=' + ev.id });
+      });
+      arr[1].forEach(function (p) {
+        if (p.team && !seenTeam[p.team]) {
+          seenTeam[p.team] = 1;
+          items.push({ kind: '队伍', title: p.team, sub: (p.group ? p.group + ' · ' : '') + 'S6 战队', href: 'team.html?season=s6&team=' + encodeURIComponent(p.team) + (p.group ? '&group=' + encodeURIComponent(p.group) : '') });
+        }
+        if (p.name && !seenPlayer[p.name.toLowerCase()]) {
+          seenPlayer[p.name.toLowerCase()] = 1;
+          items.push({ kind: '选手', title: p.name, sub: (p.team || '自由人') + (p.group ? ' · ' + p.group : ''), href: 'player.html?name=' + encodeURIComponent(p.name) });
+        }
+      });
+      arr[2].forEach(function (rp) {
+        var key = String(rp.game_id || rp.real_name || '').trim();
+        if (!key || seenPlayer[key.toLowerCase()]) return;
+        seenPlayer[key.toLowerCase()] = 1;
+        items.push({ kind: '选手', title: rp.game_id || rp.real_name, sub: rp.real_name && rp.game_id && rp.real_name !== rp.game_id ? rp.real_name : '注册选手', href: 'player.html?name=' + encodeURIComponent(key) });
+      });
+      _qsCache = items;
+      return items;
+    }, function () { return _qsStatic.slice(); });
+  }
+
+  function openQuickSearch() {
+    var existing = document.getElementById('hw-quick-search');
+    if (existing) { existing.remove(); return; }
+    var ov = document.createElement('div');
+    ov.id = 'hw-quick-search';
+    ov.className = 'modal-backdrop visible';
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.setAttribute('aria-label', '全站快速搜索');
+    ov.innerHTML =
+      '<div class="modal-panel" style="max-width:540px;padding:18px;">' +
+      '  <div style="display:flex;align-items:center;gap:8px;">' +
+      '    <input id="hw-qs-input" class="input" type="search" aria-label="搜索选手、队伍、活动或页面" placeholder="输入选手 ID、队名、活动名或页面…（↑↓ 选择，Enter 跳转，Esc 关闭）" style="flex:1;height:40px;font-size:14px;">' +
+      '    <button type="button" class="btn btn-ghost btn-sm" id="hw-qs-close" aria-label="关闭搜索">Esc</button>' +
+      '  </div>' +
+      '  <div class="hw-qs-list" id="hw-qs-list"></div>' +
+      '</div>';
+    document.body.appendChild(ov);
+    var inp = document.getElementById('hw-qs-input');
+    var listEl = document.getElementById('hw-qs-list');
+    var close = function () { if (ov.parentNode) ov.parentNode.removeChild(ov); };
+    document.getElementById('hw-qs-close').addEventListener('click', close);
+    ov.addEventListener('click', function (e) { if (e.target === ov) close(); });
+
+    var activeIdx = 0;
+    var curItems = _qsStatic.slice(0, 8);
+    var allItems = _qsStatic.slice();
+
+    function render(q) {
+      var kw = String(q || '').trim().toLowerCase();
+      curItems = kw
+        ? allItems.filter(function (x) {
+            return (x.title + ' ' + x.sub + ' ' + x.kind).toLowerCase().indexOf(kw) >= 0;
+          }).slice(0, 14)
+        : allItems.slice(0, 10);
+      if (activeIdx >= curItems.length) activeIdx = 0;
+      listEl.innerHTML = curItems.length
+        ? curItems.map(function (x, i) {
+            return '<a class="hw-qs-item' + (i === activeIdx ? ' active' : '') + '" href="' + esc(x.href) + '">' +
+              '<span><strong>' + esc(x.title) + '</strong> <span class="smoke" style="font-size:12px;margin-left:6px;">' + esc(x.sub || '') + '</span></span>' +
+              '<span class="hw-qs-kind">' + esc(x.kind) + '</span></a>';
+          }).join('')
+        : '<div class="smoke" style="text-align:center;padding:24px 0;font-size:13px;">未找到匹配「' + esc(q) + '」的结果</div>';
+    }
+    render('');
+    inp.focus();
+    loadQuickSearchIndex_().then(function (idx) { allItems = idx; render(inp.value); });
+    inp.addEventListener('input', function () { activeIdx = 0; render(inp.value); });
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); if (curItems.length) { activeIdx = (activeIdx + 1) % curItems.length; render(inp.value); } return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); if (curItems.length) { activeIdx = (activeIdx - 1 + curItems.length) % curItems.length; render(inp.value); } return; }
+      if (e.key === 'Enter' && curItems[activeIdx]) { e.preventDefault(); window.location.href = curItems[activeIdx].href; }
+    });
   }
 
   if (document.readyState === 'loading') {
@@ -2484,6 +2617,7 @@
     viewSwap: viewSwap,
     setNum: setNum,
     confirmDialog: confirmDialog,
+    openQuickSearch: openQuickSearch,
     skeletonRows: skeletonRows,
     skeletonCards: skeletonCards,
     NAV: NAV,

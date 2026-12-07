@@ -1,6 +1,6 @@
 const fs=require('fs'),path=require('path'),{JSDOM,VirtualConsole}=require('jsdom');
 const PAGES=['index.html','events.html','manage.html','register.html','admin.html','matches.html',
-  'schedule.html','summary.html','betting.html','draft.html','lottery.html','shop.html','player.html',
+  'schedule.html','veto.html','summary.html','betting.html','draft.html','lottery.html','shop.html','player.html',
   'players.html','review.html','team.html','404.html'];
 const only=process.argv.slice(2);
 const pages=only.length?only:PAGES;

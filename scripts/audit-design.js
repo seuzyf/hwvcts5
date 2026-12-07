@@ -242,5 +242,16 @@ PAGES.forEach((f) => {
 if (directStatusWrite.length) directStatusWrite.forEach((x) => bad('前端直写 events.status，应改调 sync_event_status() → ' + x));
 else console.log('  ✓ 自动校验不直写库（只调 sync_event_status RPC）');
 
+/* ---------- 12. 引用 theme.css token 的页面必须引入 css/theme.css ---------- */
+const missingTheme = [];
+PAGES.forEach((f) => {
+  const text = fs.readFileSync(path.join(ROOT, f), 'utf8');
+  if (/var\(--(?:t-|ease-)/.test(text) && !/href=["'][^"']*css\/theme\.css["']/.test(text)) {
+    missingTheme.push(f);
+  }
+});
+if (missingTheme.length) missingTheme.forEach((x) => bad('引用了 --t-*/--ease-* 但未引入 css/theme.css → ' + x));
+else console.log('  ✓ 所有引用动效 token 的页面均已引入 css/theme.css');
+
 console.log('\n设计系统审计：' + (fail ? fail + ' 项不通过' : '全部通过 ✓'));
 process.exit(fail ? 1 : 0);

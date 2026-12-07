@@ -312,12 +312,12 @@
               '</div>' +
               '<div class="section-label" style="margin-top:14px;">当前赛季</div>' +
               '<div class="rv-detail-grid">' +
-              kv('段位', p.cur_rank) + kv('ACS', p.cur_acs) + kv('KDA', p.cur_kda) +
+              kv('段位', HWLayout.normalizeRankCN(p.cur_rank)) + kv('ACS', p.cur_acs) + kv('KDA', p.cur_kda) +
               kv('KAST%', p.cur_kast) + kv('回合伤害', p.cur_adr) +
               '</div>' +
               '<div class="section-label" style="margin-top:14px;">历史巅峰与生涯</div>' +
               '<div class="rv-detail-grid">' +
-              kv('历史最高段位', p.hist_rank) + kv('巅峰 ACS', p.hist_acs) + kv('巅峰 KDA', p.hist_kda) +
+              kv('历史最高段位', HWLayout.normalizeRankCN(p.hist_rank)) + kv('巅峰 ACS', p.hist_acs) + kv('巅峰 KDA', p.hist_kda) +
               kv('巅峰 KAST%', p.hist_kast) + kv('巅峰回合伤害', p.hist_adr) +
               kv('总游戏时长', p.playtime) + kv('其他 FPS', p.fps_before) + kv('其他 FPS 最高段位', p.fps_best) +
               '</div>' + shots

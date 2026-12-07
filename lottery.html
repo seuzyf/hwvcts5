@@ -167,8 +167,12 @@
                         <div class="lt-status" id="lt-status">准备就绪</div>
                         <div class="lt-actions">
                             <button class="btn btn-primary" id="lt-start" type="button">开始抽取</button>
+                            <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--ash); cursor:pointer;">
+                                <input type="checkbox" id="lt-excl-hist" checked> 排除本活动历史已中奖者
+                            </label>
                             <span class="smoke" id="lt-seed-note" style="font-size:12px; align-self:center;"></span>
                         </div>
+                        <div class="smoke" id="lt-perm-note" style="font-size:12px; margin-top:8px;" hidden>当前为只读公示模式：仅活动组织者与管理员可执行正式抽奖与提交结果。</div>
                     </section>
                 </div>
 
@@ -483,7 +487,7 @@
             var host = document.getElementById('lt-win-list');
             document.getElementById('lt-win-count').textContent = state.winners.length + ' 人';
             var btn = document.getElementById('lt-submit');
-            btn.disabled = state.winners.length === 0 || state.spinning;
+            btn.disabled = !state.canDraw || state.winners.length === 0 || state.spinning;
             if (!state.winners.length) {
                 host.innerHTML = '<div class="empty-state lt-empty-pad">尚未抽取<br><span class="smoke" style="font-size:12px;">本次名单内不会重复中奖</span></div>';
                 return;
@@ -565,15 +569,27 @@
                 var pKey = state.key;
                 return Promise.all([
                     sb.from(pKey + '_matches').select('*').order('id', { ascending: false }),
-                    sb.from(pKey + '_player_ids').select('id, name, team, "group"')
+                    sb.from(pKey + '_player_ids').select('id, name, team, "group"'),
+                    HWLayout.access(pKey, state.ev).catch(function () { return {}; })
                 ]).then(function (rs) {
-                    state.matches = (rs[0] && !rs[0].error && rs[0].data) || [];
+                    var rawMatches = (rs[0] && !rs[0].error && rs[0].data) || [];
+                    var perms = rs[2] || {};
+                    state.canDraw = !!(perms.isAdmin || perms.isOrganizer);
+                    /* 同赛季多活动隔离：若存在带 event_id 的比赛行，则只取本活动；否则兼容旧数据 */
+                    var hasEvId = rawMatches.some(function (m) { return m.event_id != null; });
+                    state.matches = hasEvId
+                        ? rawMatches.filter(function (m) { return String(m.event_id) === String(state.ev.id); })
+                        : rawMatches;
                     state.roster = {};
                     ((rs[1] && !rs[1].error && rs[1].data) || []).forEach(function (p) {
                         if (p.id != null && p.name) state.roster[String(p.id)] = p.name;
                     });
                     state.matches.forEach(function (m) { state.selected[m.id] = true; });
                     document.getElementById('lt-main').hidden = false;
+                    var startBtn = document.getElementById('lt-start');
+                    var permNote = document.getElementById('lt-perm-note');
+                    if (startBtn) startBtn.disabled = !state.canDraw;
+                    if (permNote) permNote.hidden = !!state.canDraw;
                     renderMatches();
                     rebuildPool();
                     buildStrip(0, 260);
@@ -605,10 +621,12 @@
                 setStatus('抽取中…（自动）');
                 function next() {
                     if (i >= winners.length) { finishRound(); return; }
-                    setStatus('抽取中… <strong>' + esc(winners[i].label) + '</strong> 即将揭晓');
-                    spinToWinner(winners[i], function () {
-                        state.winners.push(winners[i]);
+                    setStatus('正在抽取第 <strong>' + (i + 1) + '</strong> / ' + winners.length + ' 位…');
+                    var pickedOne = winners[i];
+                    spinToWinner(pickedOne, function () {
+                        state.winners.push(pickedOne);
                         renderWinners();
+                        setStatus('第 ' + (i + 1) + ' 位中奖者：<strong>' + esc(pickedOne.label) + '</strong>');
                         i++;
                         setTimeout(next, 350 * SPEED);
                     });
@@ -660,12 +678,24 @@
                 HWAuth.openModal({ stay: true }).catch(function () {});
                 return;
             }
+            if (!state.canDraw) {
+                toast('仅活动组织者与管理员可执行正式抽奖', 'err');
+                return;
+            }
             if (!state.pool.length) { toast('名单为空，先勾选比赛或导入名单', 'err'); return; }
-            /* 本次名单不重复：池内剔除已中奖 */
+            /* 本次名单不重复：池内剔除本轮已中奖（及可选排除本活动历史已中奖者） */
             var won = {};
             state.winners.forEach(function (w) { won[String(w.label).toLowerCase()] = 1; });
+            var exclEl = document.getElementById('lt-excl-hist');
+            if (!exclEl || exclEl.checked) {
+                (state.hist || []).forEach(function (h) {
+                    (h.winners || []).forEach(function (w) {
+                        if (w && w.label) won[String(w.label).toLowerCase()] = 1;
+                    });
+                });
+            }
             var avail = state.pool.filter(function (p) { return !won[String(p.label).toLowerCase()]; });
-            if (!avail.length) { toast('名单内所有人都已中奖', 'err'); return; }
+            if (!avail.length) { toast('符合条件的候选人都已中奖（可取消勾选排除历史记录）', 'err'); return; }
             var want = Math.max(1, Math.min(Number(document.getElementById('lt-count').value) || 1, avail.length));
             document.getElementById('lt-count').value = want;
             var seedStr = currentSeed();
@@ -678,6 +708,7 @@
         function submitResults() {
             if (!state.winners.length) return;
             if (!HWAuth.isLoggedIn()) { toast('请先登录'); return; }
+            if (!state.canDraw) { toast('仅活动组织者与管理员可提交官方中奖记录', 'err'); return; }
             var u = HWAuth.getSession();
             var payload = {
                 event_id: state.ev.id,

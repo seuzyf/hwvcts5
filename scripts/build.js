@@ -17,10 +17,9 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const OUT = path.join(ROOT, 'dist');
 
-/* 要发布的顶层条目：所有页面 + 静态资源目录 */
+/* 要发布的顶层条目：所有页面 + 静态资源目录（根目录下所有 *.html 含 404.html 会自动复制） */
 const INCLUDE_DIRS = ['css', 'js'];
-const INCLUDE_FILES = ['404.html'];
-/* 根目录下所有 .html 都算页面（新增页面不用改这里） */
+const INCLUDE_FILES = ['manifest.json', 'sw.js', 'icon.svg'];
 
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });

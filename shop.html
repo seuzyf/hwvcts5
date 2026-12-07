@@ -554,9 +554,16 @@
           });
           var gid = String(u.game_id || '');
           if (!gid) { facts.matchCount = 0; return Promise.resolve(); }
-          return sb().from('s6_matches').select(cols.join(',')).then(function (r) {
-            var rows = (r && !r.error && r.data) || [];
-            /* 只算「这一图里真的出现过这个人」；报名不算出战 */
+          return HWLayout.getSeasonKeys().then(function (keys) {
+            return Promise.all(keys.map(function (sk) {
+              return sb().from(sk + '_matches').select(cols.join(',')).then(function (r) {
+                return (r && !r.error && r.data) || [];
+              }, function () { return []; });
+            }));
+          }).then(function (lists) {
+            var rows = [];
+            lists.forEach(function (arr) { rows = rows.concat(arr); });
+            /* 只算「这一图里真的出现过这个人」；报名不算出战（跨全部赛季汇总） */
             facts.matchCount = rows.filter(function (m) {
               return cols.slice(1).some(function (c) { return String(m[c] || '') === gid; });
             }).length;
@@ -645,7 +652,7 @@
     gatherFacts(g.conditions || [], u).then(function (facts) {
       var chk = evalConds(g.conditions, facts);
       if (!chk.ok) throw new Error('未满足兑换条件：' + (chk.reasons[0] || '不满足'));
-      return sb().rpc('redeem_goods', { p_goods_id: g.id, p_user_id: u.id });
+      return sb().rpc('redeem_goods', { p_goods_id: g.id, p_user_id: u.id, p_session_token: HWAuth.getSessionToken() });
     }).then(function (r) {
       if (r && r.error) throw new Error(r.error.message || '兑换失败');
       var out = r.data || {};
@@ -758,7 +765,7 @@
     if (!u) { tbody.innerHTML = ''; document.getElementById('rec-empty').hidden = false; return Promise.resolve(); }
     var adminView = isAdmin();
     var staffView = isStaff();
-    var redsQuery = sb().from('goods_redemptions').select('id, goods_id, user_id, cost, created_at')
+    var redsQuery = sb().from('goods_redemptions').select('id, goods_id, user_id, cost, status, refund_reason, created_at')
       .order('created_at', { ascending: false });
     /* 普通成员只拉自己的记录；管理员/组织者才需要全量再按商品归属过滤 */
     if (!adminView && !staffView) redsQuery = redsQuery.eq('user_id', u.id);
@@ -783,11 +790,14 @@
       state.records = rows.map(function (r) {
         var g = gMap[r.goods_id] || {};
         var x = uMap[r.user_id] || {};
+        var refunded = r.status === 'refunded';
         return {
-          time: r.created_at ? new Date(r.created_at).toLocaleString('zh-CN') : '',
+          time: r.created_at ? HWLayout.fmtBJ(r.created_at) : '',
           goods: g.title || ('商品#' + r.goods_id),
           user: x.nickname || x.username || ('用户#' + r.user_id),
-          cost: r.cost
+          cost: r.cost,
+          refunded: refunded,
+          statusLabel: refunded ? ('已退款' + (r.refund_reason ? '：' + r.refund_reason : '')) : '已完成'
         };
       });
       document.getElementById('shop-csv').hidden = !state.records.length;
@@ -798,13 +808,16 @@
       }
       document.getElementById('rec-empty').hidden = true;
       tbody.innerHTML = state.records.map(function (r) {
-        return '<tr><td>' + esc(r.time) + '</td><td>' + esc(r.goods) + '</td><td>' + esc(r.user) + '</td><td>' + r.cost + '</td></tr>';
+        var badge = r.refunded
+          ? ' <span class="badge badge-quiet" title="' + esc(r.statusLabel) + '">已退款</span>'
+          : ' <span class="badge badge-green">已完成</span>';
+        return '<tr' + (r.refunded ? ' style="opacity:.72;"' : '') + '><td>' + esc(r.time) + '</td><td>' + esc(r.goods) + badge + '</td><td>' + esc(r.user) + '</td><td>' + (r.refunded ? '<s>' + r.cost + '</s>' : r.cost) + '</td></tr>';
       }).join('');
     }).catch(function () { tbody.innerHTML = '<tr><td colspan="4">加载失败。</td></tr>'; });
   }
   function exportRecords() {
-    var header = ['时间', '商品', '用户', '消耗积分'];
-    var body = state.records.map(function (r) { return [r.time, r.goods, r.user, r.cost]; });
+    var header = ['时间', '商品', '用户', '消耗积分', '状态'];
+    var body = state.records.map(function (r) { return [r.time, r.goods, r.user, r.cost, r.statusLabel]; });
     HWLayout.exportCsv('goods-redemptions.csv', header, body);
   }
 

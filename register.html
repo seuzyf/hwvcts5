@@ -101,10 +101,22 @@
               <label><input type="checkbox" value="二突">二突</label>
               <label><input type="checkbox" value="先锋">先锋</label>
               <label><input type="checkbox" value="控场">控场</label>
-              <label><input type="checkbox" value="哨位">哨位</label>
+              <label><input type="checkbox" value="哨卫">哨卫</label>
             </div></div>
           <div><label class="form-label" for="rp-cur-rank">当前段位 <span class="req">*</span></label>
-            <input class="input" id="rp-cur-rank" maxlength="30" placeholder="例如：不朽 2"></div>
+            <input class="input" id="rp-cur-rank" list="rp-cn-ranks" maxlength="30" placeholder="例如：神话 2"></div>
+          <datalist id="rp-cn-ranks">
+            <option value="赋能战魂"></option>
+            <option value="神话 3"></option><option value="神话 2"></option><option value="神话 1"></option>
+            <option value="超凡 3"></option><option value="超凡 2"></option><option value="超凡 1"></option>
+            <option value="钻石 3"></option><option value="钻石 2"></option><option value="钻石 1"></option>
+            <option value="铂金 3"></option><option value="铂金 2"></option><option value="铂金 1"></option>
+            <option value="黄金 3"></option><option value="黄金 2"></option><option value="黄金 1"></option>
+            <option value="白银 3"></option><option value="白银 2"></option><option value="白银 1"></option>
+            <option value="青铜 3"></option><option value="青铜 2"></option><option value="青铜 1"></option>
+            <option value="黑铁 3"></option><option value="黑铁 2"></option><option value="黑铁 1"></option>
+            <option value="未定级"></option>
+          </datalist>
           <div><label class="form-label" for="rp-cur-acs">ACS <span class="req">*</span></label>
             <input class="input" id="rp-cur-acs" maxlength="10" placeholder="例如：210.5"></div>
           <div><label class="form-label" for="rp-cur-kda">KDA <span class="req">*</span></label>
@@ -126,7 +138,7 @@
           <div id="rp-rank-warn" class="notice" hidden style="margin-bottom:12px; border-color:color-mix(in srgb, var(--tone-gold) 55%, transparent); color:var(--tone-gold);"></div>
           <div class="form-row">
             <div><label class="form-label" for="rp-hist-rank">历史最高段位 <span class="req" id="rp-hist-req">*</span></label>
-              <input class="input" id="rp-hist-rank" maxlength="30" placeholder="例如：不朽 3"></div>
+              <input class="input" id="rp-hist-rank" list="rp-cn-ranks" maxlength="30" placeholder="例如：赋能战魂 / 神话 3"></div>
             <div><label class="form-label" for="rp-hist-acs">巅峰 ACS <span class="req" data-career-req>*</span></label>
               <input class="input" id="rp-hist-acs" maxlength="10" placeholder="例如：232.1"></div>
             <div><label class="form-label" for="rp-hist-kda">巅峰 KDA <span class="req" data-career-req>*</span></label>
@@ -164,7 +176,7 @@
           return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
         });
       }
-      var POS_LIST = ['一突', '二突', '先锋', '控场', '哨位'];
+      var POS_LIST = ['一突', '二突', '先锋', '控场', '哨卫'];
       var REG_STATUS = { pending: '待审核', approved: '已通过', rejected: '未通过', cancelled: '已撤回' };
       var REG_BADGE = { pending: 'badge-gold', approved: 'badge-green', rejected: 'badge-quiet', cancelled: 'badge-quiet' };
 
@@ -242,26 +254,11 @@
           .catch(function (e) { HWLayout.toast('绑定失败：' + (e.message || e), 'err'); });
       }
 
-      /* ---------- 段位软校验（历史低于当前 → 黄字提示，不阻断） ---------- */
-      var RANK_ORDER = ['辐能', '不朽', '神话', '超凡', '钻石', '白金', '铂金', '黄金', '白银', '青铜', '黄铜', '铜', '铁', '金'];
-      function rankScore(str) {
-        if (!str) return null;
-        var s = String(str);
-        var tier = -1;
-        for (var i = 0; i < RANK_ORDER.length; i++) {
-          if (s.indexOf(RANK_ORDER[i]) !== -1) { tier = i; break; }
-        }
-        if (tier < 0) return null;
-        var m = s.match(/(\d+)\s*$/);
-        var sub = m ? Math.min(parseInt(m[1], 10), 9) : 0;
-        return (RANK_ORDER.length - 1 - tier) * 10 + sub;
-      }
+      /* ---------- 国服段位软校验（历史低于当前 → 黄字提示，不阻断） ---------- */
       function checkRankWarn() {
         var el = document.getElementById('rp-rank-warn');
         if (!el) return;
-        var cur = rankScore(val('rp-cur-rank'));
-        var hist = rankScore(val('rp-hist-rank'));
-        if (cur != null && hist != null && hist < cur) {
+        if (HWLayout.isRankInverted(val('rp-cur-rank'), val('rp-hist-rank'))) {
           el.hidden = false;
           el.textContent = '历史最高段位低于当前段位，请确认是否填写有误（不阻断提交）。';
         } else {
@@ -276,8 +273,9 @@
         );
       }
       function setPositions(list) {
+        var norm = (list || []).map(function (v) { return String(v).trim() === '哨位' ? '哨卫' : String(v).trim(); });
         Array.prototype.forEach.call(document.querySelectorAll('#rp-positions input'), function (i) {
-          i.checked = (list || []).indexOf(i.value) !== -1;
+          i.checked = norm.indexOf(i.value) !== -1;
         });
       }
 
@@ -365,13 +363,13 @@
           real_name: val('rp-real'),
           staff_no: val('rp-staff'),
           positions: positionsChecked().join(','),
-          cur_rank: val('rp-cur-rank'),
+          cur_rank: HWLayout.normalizeRankCN(val('rp-cur-rank')),
           cur_acs: val('rp-cur-acs'),
           cur_kda: val('rp-cur-kda'),
           cur_kast: val('rp-cur-kast'),
           cur_adr: val('rp-cur-adr'),
           cur_shot: shotUrls.cur,
-          hist_rank: val('rp-hist-rank'),
+          hist_rank: HWLayout.normalizeRankCN(val('rp-hist-rank')),
           hist_acs: val('rp-hist-acs'),
           hist_kda: val('rp-hist-kda'),
           hist_kast: val('rp-hist-kast'),
@@ -556,14 +554,24 @@
           });
       }
 
-      /* 报名修改：先存修改前快照（registration_revisions），关键字段变更回待审核 */
+      /* 报名修改：先校验活动状态（截止后禁改队名，结束/取消后禁改），再存快照 */
       function saveRegEdit() {
         var u = HWAuth.getSession();
         if (!u || !mine) return;
+        var st = ev ? HWLayout.evState(ev) : null;
+        if (st && (st.code === 'finished' || st.code === 'cancelled' || st.code === 'draft')) {
+          HWLayout.toast('活动已结束或已取消，无法修改报名信息', 'err');
+          return;
+        }
         var team = document.getElementById('st-team').value.trim();
         var contact = document.getElementById('st-contact').value.trim();
         var note = document.getElementById('st-note').value.trim();
         var keyChanged = team !== (mine.team_name || '');
+        var regLocked = st && (st.code === 'closed_deadline' || st.code === 'closed' || st.code === 'ongoing');
+        if (keyChanged && regLocked) {
+          HWLayout.toast('报名已截止或活动已开赛，不能修改所属队伍（仅可更新联系方式与备注）', 'err');
+          return;
+        }
         var backToPending = mine.status === 'approved' && keyChanged;
         var btn = document.getElementById('st-edit-save');
         btn.disabled = true; btn.textContent = '保存中…';
@@ -632,7 +640,7 @@
           '  <span style="color:var(--mist);">战队「' + esc(mine.team_name || '待分队') + '」</span>' +
           (mine.new_team ? '<span class="badge badge-blue">新建队伍 · 待队长生效</span>' : '') +
           '  <span class="smoke" style="font-size:13px;">提交于 ' + new Date(mine.created_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) + '</span>' +
-          ((mine.status === 'pending' || mine.status === 'approved')
+          ((mine.status === 'pending' || mine.status === 'approved' || mine.status === 'waitlist')
             ? '<button class="btn btn-ghost btn-sm" id="st-cancel" type="button" style="margin-left:auto;">撤回报名</button>' : '') +
           '</div>' +
           '<p class="smoke" style="font-size:13px; margin:10px 0 0;">可直接修改报名信息：修改队伍等关键信息后将重新进入待审核；改联系方式、备注不影响审核状态。个人资料可在下方更新。</p>' +
@@ -665,12 +673,12 @@
         document.getElementById('rp-gameid').value = p.game_id || (u && u.game_id) || '';
         document.getElementById('rp-staff').value = p.staff_no || '';
         setPositions(p.positions ? String(p.positions).split(',') : []);
-        document.getElementById('rp-cur-rank').value = p.cur_rank || '';
+        document.getElementById('rp-cur-rank').value = HWLayout.normalizeRankCN(p.cur_rank || '');
         document.getElementById('rp-cur-acs').value = p.cur_acs || '';
         document.getElementById('rp-cur-kda').value = p.cur_kda || '';
         document.getElementById('rp-cur-kast').value = p.cur_kast || '';
         document.getElementById('rp-cur-adr').value = p.cur_adr || '';
-        document.getElementById('rp-hist-rank').value = p.hist_rank || '';
+        document.getElementById('rp-hist-rank').value = HWLayout.normalizeRankCN(p.hist_rank || '');
         document.getElementById('rp-hist-acs').value = p.hist_acs || '';
         document.getElementById('rp-hist-kda').value = p.hist_kda || '';
         document.getElementById('rp-hist-kast').value = p.hist_kast || '';

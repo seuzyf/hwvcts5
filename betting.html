@@ -4,6 +4,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>赛事预测 · HWVCTS</title>
+  <meta name="description" content="胜负预测、赔率走势、猜大比分/加时/最高 ACS 趣味盘口与连胜/毒奶榜。">
+  <meta property="og:title" content="积分竞猜 · HWVCTS">
+  <meta property="og:description" content="胜负预测、赔率走势、猜大比分/加时/最高 ACS 趣味盘口与连胜/毒奶榜。">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#ff4655">
+  <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700;900&display=swap">
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="js/auth.js"></script>
@@ -208,11 +214,14 @@
                     <h2 style="margin:0; font-size:16px; font-weight:500; color:var(--pure-white);">预测积分排名</h2>
                     <span class="eyebrow">Leaderboard</span>
                 </div>
+                <!-- FEAT-07：连胜榜（神算子）与连黑榜（毒奶榜） -->
+                <div id="streak-boards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:16px;" hidden></div>
                 <div class="lb-scroll table-wrap">
                     <table class="leaderboard-table">
+                        <caption class="sr-only">竞猜积分排行榜</caption>
                         <thead>
                             <tr>
-                                <th>排名</th><th>ID</th><th>当前分数</th><th>预测次数</th><th>正确率</th>
+                                <th>排名</th><th>ID</th><th>当前分数</th><th>预测次数</th><th>正确率</th><th>当前/最高连胜</th>
                             </tr>
                         </thead>
                         <tbody id="leaderboard-table-body"></tbody>
@@ -221,21 +230,6 @@
             </section>
         </div>
     </main>
-
-    <div id="login-modal" class="modal-backdrop">
-        <div class="modal-panel" style="max-width:440px;">
-            <button class="modal-close" type="button" aria-label="关闭" onclick="document.getElementById('login-modal').classList.remove('visible')">&times;</button>
-            <span class="modal-eyebrow">Account</span>
-            <h3 class="modal-header">登录或注册</h3>
-            <div class="modal-body" style="overflow:visible;">
-                <input class="input" type="text" id="username-input" placeholder="请输入您的用户名（建议使用真名）" required>
-                <input class="input" type="password" id="password-input" placeholder="请输入您的密码" required>
-            </div>
-            <div class="modal-footer center">
-                <button id="login-confirm-btn" class="btn btn-primary" type="button">确认</button>
-            </div>
-        </div>
-    </div>
 
     <div id="bet-modal" class="modal-backdrop">
         <div class="modal-panel" style="max-width:480px;">
@@ -321,13 +315,11 @@ document.addEventListener('DOMContentLoaded', () => {
     let allPlayersData = [];
     let currentSeason = 's6'; // 默认 S6 赛季
     /* 竞猜表按赛季选表；s5 表缺失（未执行 hardening.sql）时由调用方回退 s6 */
-    const betsTable = () => currentSeason === 's5' ? 's5_bet_bets' : 's6_bet_bets';
+    const betsTable = () => HWLayout.seasonTable(currentSeason, 'bet_bets');
     const BET_COLUMNS = 'id, user_id, match_id, amount, predicted_winner, created_at';
 
     const loginBtn = document.getElementById('login-btn');
     const historyBtn = document.getElementById('history-btn');
-    const loginModal = document.getElementById('login-modal');
-    const loginConfirmBtn = document.getElementById('login-confirm-btn');
     const mainContent = document.getElementById('main-content');
     const betModal = document.getElementById('bet-modal');
     const betConfirmBtn = document.getElementById('bet-confirm-btn');
@@ -335,27 +327,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const leaderboardSection = document.getElementById('leaderboard-section');
     const mainTitle = document.getElementById('main-title');
 
-    loginBtn.addEventListener('click', () => loginModal.classList.add('visible'));
-    loginConfirmBtn.addEventListener('click', handleLoginOrRegister);
+    async function promptUnifiedLogin() {
+        try {
+            const u = await HWAuth.openModal({ stay: true });
+            if (u) {
+                currentUser = u;
+                await initializePage();
+            }
+        } catch (e) { /* 用户取消关闭 */ }
+    }
+
+    loginBtn.addEventListener('click', promptUnifiedLogin);
     historyBtn.addEventListener('click', () => showHistory(currentUser.id, "我"));
     toggleViewBtn.addEventListener('click', toggleView);
-
-    async function handleLoginOrRegister() {
-        const username = document.getElementById('username-input').value.trim();
-        const password = document.getElementById('password-input').value;
-        if (!username || !password) {
-            HWLayout.toast('请输入用户名和密码');
-            return;
-        }
-        try {
-            // 统一账号登录（auth.js）：用户不存在时自动注册，与原行为一致
-            currentUser = await HWAuth.login(username, password);
-            loginModal.classList.remove('visible');
-            await initializePage();
-        } catch (err) {
-            HWLayout.toast(err.message || '登录失败，请重试');
-        }
-    }
 
 
     function updateUserDisplay() {
@@ -387,7 +371,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function loadGroupLocks() {
         try {
-            const table = (currentSeason === 's5' ? 's5' : 's6') + '_betting_groups';
+            const table = HWLayout.seasonTable(currentSeason, 'betting_groups');
             const r = await supabaseClient.from(table).select('group_name, is_locked');
             const rows = (r && r.data) || [];
             lockedGroups = new Set(rows.filter(g => g.is_locked).map(g => g.group_name));
@@ -410,7 +394,7 @@ document.addEventListener('DOMContentLoaded', () => {
         bar.querySelectorAll('[data-glock]').forEach(b => b.addEventListener('click', async () => {
             const g = b.dataset.glock;
             const next = !lockedGroups.has(g);
-            const table = (currentSeason === 's5' ? 's5' : 's6') + '_betting_groups';
+            const table = HWLayout.seasonTable(currentSeason, 'betting_groups');
             const r = await supabaseClient.from(table).upsert([{ group_name: g, is_locked: next }], { onConflict: 'group_name' });
             if (r.error) { HWLayout.toast('操作失败（请先执行 install.sql）: ' + r.error.message, 'err'); return; }
             HWLayout.writeAudit(next ? 'bet.group_lock' : 'bet.group_unlock', 'betting_group', g, { season: currentSeason });
@@ -418,6 +402,11 @@ document.addEventListener('DOMContentLoaded', () => {
             await loadGroupLocks();
             renderMatches();
         }));
+    }
+
+    function seasonTbl(suffix) {
+        const s = /^[a-z][a-z0-9_]{0,15}$/.test(String(currentSeason || '')) ? currentSeason : 's6';
+        return `${s}_${suffix}`;
     }
 
     async function initializePage() {
@@ -428,9 +417,10 @@ document.addEventListener('DOMContentLoaded', () => {
             { data: bets, error: bError },
             { data: users, error: uError },
             { data: ledger, error: ledgerErr },
-            { data: players, error: pError }
+            { data: players, error: pError },
+            pStatsRes
         ] = await Promise.all([
-            supabaseClient.from(currentSeason === 's5' ? 's5_match_schedule' : 's6_match_schedule').select('*').order('id'),
+            supabaseClient.from(seasonTbl('match_schedule')).select('*').order('id'),
             supabaseClient.from(betsTable()).select(BET_COLUMNS).then(r => {
                 /* S5 竞猜表尚未创建时回退 S6 表（升级期兼容） */
                 if (r && r.error && currentSeason === 's5') {
@@ -440,7 +430,8 @@ document.addEventListener('DOMContentLoaded', () => {
             }),
             supabaseClient.from(HWAuth.accountTable()).select('id, username, balance'),
             supabaseClient.from('points_ledger').select('user_id, delta'),
-            supabaseClient.from(currentSeason === 's5' ? 's5_player_ids' : 's6_player_ids').select('id, name, team, "group"')
+            supabaseClient.from(seasonTbl('player_ids')).select('id, name, team, "group"'),
+            supabaseClient.from(seasonTbl('player_stats')).select('player_name, game_id').then(r => r, () => ({ data: [] }))
         ]);
 
         /* points_ledger 缺表不致命（§13 未执行时按无流水处理） */
@@ -450,10 +441,14 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
+        const _gidMap = {};
+        ((pStatsRes && !pStatsRes.error && pStatsRes.data) || []).forEach(s => {
+            if (s && s.player_name && s.game_id) _gidMap[s.player_name] = String(s.game_id);
+        });
         allMatchesData = matches;
         allBetsData = bets;
         allUsersData = users;
-        allPlayersData = players;
+        allPlayersData = (players || []).map(p => ({ ...p, game_id: _gidMap[p.name] || '' }));
         allLedgerData = ledger || [];
 
         await calculateAllUserBalances();
@@ -614,21 +609,28 @@ document.addEventListener('DOMContentLoaded', () => {
     function aggPlayerStats(matchRows) {
         const byId = {};
         matchRows.forEach(m => {
+            const sc = String(m.score || '').split(/[/:：]/).map(Number);
+            const rds = (sc.length === 2 && !isNaN(sc[0]) && !isNaN(sc[1])) ? (sc[0] + sc[1]) : 0;
             ['team_a', 'team_b'].forEach(tk => {
                 for (let i = 1; i <= 5; i++) {
                     const gid = m[tk + '_player' + i + '_id'];
                     const ds = m[tk + '_player' + i + '_data'];
                     if (!gid || !ds) continue;
-                    const st = String(ds).split('/').map(Number);
-                    if (st.length < 4 || st.some(isNaN)) continue;
-                    const rec = byId[gid] || (byId[gid] = { acsSum: 0, acsN: 0, matches: 0 });
+                    const pd = HWLayout.parsePlayerData(ds);
+                    if (!pd) continue;
+                    const st = [pd.acs, pd.k, pd.d, pd.a];
+                    const rec = byId[gid] || (byId[gid] = { acsSum: 0, acsN: 0, acsWSum: 0, acsRounds: 0, matches: 0 });
                     rec.matches++;
-                    if (st[0] > 0) { rec.acsSum += st[0]; rec.acsN++; }
+                    if (st[0] > 0) {
+                        rec.acsSum += st[0]; rec.acsN++;
+                        if (rds > 0) { rec.acsWSum += st[0] * rds; rec.acsRounds += rds; }
+                    }
                 }
             });
         });
         Object.keys(byId).forEach(k => {
-            byId[k].acs = byId[k].acsN > 0 ? byId[k].acsSum / byId[k].acsN : 0;
+            const r = byId[k];
+            r.acs = r.acsRounds > 0 ? (r.acsWSum / r.acsRounds) : (r.acsN > 0 ? r.acsSum / r.acsN : 0);
         });
         return byId;
     }
@@ -654,7 +656,8 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             /* 战绩数据是"锦上添花"：缺表/没权限不该让名单整块消失。
                没有战绩时名单照常显示，指标列显示「—」并在底部说明原因。 */
-            const seasonTables = ['s6_matches', 's5_matches'];
+            const seasonKeys = await HWLayout.getSeasonKeys();
+            const seasonTables = seasonKeys.map(sk => HWLayout.seasonTable(sk, 'matches'));
             const results = await Promise.all(seasonTables.map(t =>
                 supabaseClient.from(t).select('*')
                     .then(r => r || { data: [] })
@@ -693,7 +696,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const noRoster = rosterOf(match.team_a).length === 0 && rosterOf(match.team_b).length === 0;
             body.innerHTML = `
                 <div class="md-legend">
-                    <span>列：</span><span>生涯排名</span><span>本次排名</span><span>生涯 ACS</span><span>比赛 ACS</span>
+                    <span>列：</span><span>生涯排名</span><span>本次排名</span><span title="按回合加权平均 ACS（无回合比分时按图平均）">生涯 ACS</span><span title="按回合加权平均 ACS（无回合比分时按图平均）">比赛 ACS</span>
                 </div>
                 <div class="md-teams">${renderTeam(match.team_a)}${renderTeam(match.team_b)}</div>` +
                 (noRoster
@@ -701,6 +704,7 @@ document.addEventListener('DOMContentLoaded', () => {
                       (statsFailed ? '战绩表也读取失败，' : '') + '在「选手」页或数据台补齐队伍与选手后自动出现）</p>'
                     : (statsFailed ? '<p class="smoke" style="font-size:12.5px; text-align:center; margin:12px 0 0;">战绩表暂不可读，指标列显示为「—」</p>' : ''));
             loadOddsTrend(match, body);
+            loadPropBetsPanel(match, state, body, rosterA.concat(rosterB));
         } catch (e) {
             console.error('名单渲染失败:', e);
             body.innerHTML = '<p class="smoke" style="text-align:center;">暂时读不到这场比赛的数据（' +
@@ -708,37 +712,291 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    /* 赔率走势小图（bet_odds_snapshots；无快照时不显示） */
+    /* FEAT-07：趣味竞猜（猜大比分 / 是否加时 / 单场最高 ACS 选手） */
+    async function loadPropBetsPanel(match, state, body, matchRoster) {
+        const escP = HWLayout.escHtml;
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'margin-top:18px;padding-top:16px;border-top:1px solid var(--border);';
+        wrap.innerHTML =
+            '<div class="flex-between" style="margin-bottom:10px;gap:8px;flex-wrap:wrap;">' +
+            '  <strong style="font-size:14px;color:var(--pure-white);">趣味竞猜 · 猜比分 / 加时 / 最高 ACS</strong>' +
+            '  <span class="smoke" style="font-size:11.5px;">无人命中自动流局退款 · 至少 5 积分</span>' +
+            '</div>' +
+            '<div data-prop-inner><p class="smoke" style="font-size:12px;">正在读取趣味盘口…</p></div>';
+        body.appendChild(wrap);
+        const inner = wrap.querySelector('[data-prop-inner]');
+
+        const PROP_LABEL = { score: '猜大比分 (2.4x+)', overtime: '是否加时 (1.8x+)', top_acs: '最高 ACS 选手 (2.8x+)' };
+        const scoreOpts = ['2:0', '2:1', '1:2', '0:2', '1:0', '0:1', '3:0', '3:1', '3:2', '2:3', '1:3', '0:3'];
+        const otOpts = ['有加时（≥14分）', '无加时'];
+        const acsOpts = (matchRoster || []).map(p => p.name).filter(Boolean);
+        const isAdm = !!(currentUser && (currentUser.role === 'admin' || currentUser.role === 'superadmin'));
+
+        async function renderProps() {
+            const res = await supabaseClient.from('bet_props').select('id, user_id, player_name, prop_type, pick, amount, status, payout, created_at')
+                .eq('season', currentSeason).eq('match_id', match.id)
+                .order('created_at', { ascending: false }).limit(80);
+            if (res && res.error) {
+                inner.innerHTML = '<p class="smoke" style="font-size:12px;">趣味盘口尚未启用（管理员在 Supabase 执行最新 install.sql 5.10 即可开启）。</p>';
+                return;
+            }
+            const rows = (res && res.data) || [];
+            const activeRows = rows.filter(r => r.status !== 'refunded');
+            const poolByType = { score: 0, overtime: 0, top_acs: 0 };
+            activeRows.forEach(r => { if (poolByType[r.prop_type] != null) poolByType[r.prop_type] += Number(r.amount || 0); });
+
+            let formHtml = '';
+            if (state === 'bettable') {
+                formHtml =
+                    '<div style="display:grid;grid-template-columns:1fr 1fr 90px auto;gap:8px;align-items:center;margin-bottom:10px;">' +
+                    '  <select class="select" data-pt aria-label="趣味玩法" style="height:34px;font-size:12.5px;">' +
+                    '    <option value="score">猜大比分（底赔 2.4x）</option>' +
+                    '    <option value="overtime">是否加时（底赔 1.8x）</option>' +
+                    '    <option value="top_acs">单场最高 ACS（底赔 2.8x）</option>' +
+                    '  </select>' +
+                    '  <select class="select" data-pk aria-label="预测选项" style="height:34px;font-size:12.5px;"></select>' +
+                    '  <input class="input" type="number" min="5" max="5000" value="10" data-pa aria-label="下注金额" placeholder="积分" style="height:34px;text-align:center;">' +
+                    '  <button type="button" class="btn btn-primary btn-sm" data-pgo style="height:34px;">下注</button>' +
+                    '</div>';
+            }
+            let adminHtml = '';
+            if (isAdm && rows.some(r => r.status === 'open')) {
+                const openTypes = ['score', 'overtime', 'top_acs'].filter(t => rows.some(r => r.prop_type === t && r.status === 'open'));
+                adminHtml = '<div style="margin:8px 0;padding:8px 10px;border-radius:8px;background:var(--graphite);border:1px solid var(--border);display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;">' +
+                    '<span style="color:var(--tone-gold);">管理结算：</span>' +
+                    openTypes.map(t => '<button type="button" class="btn btn-ghost btn-sm" data-psettle="' + t + '">结算「' + escP(t === 'score' ? '大比分' : t === 'overtime' ? '是否加时' : '最高ACS') + '」</button>').join('') +
+                    '</div>';
+            }
+            const listHtml = rows.length
+                ? '<div style="display:flex;flex-direction:column;gap:5px;max-height:160px;overflow:auto;">' +
+                  rows.slice(0, 20).map(r => {
+                      const canCan = state === 'bettable' && r.status === 'open' && currentUser && (String(r.user_id) === String(currentUser.id) || isAdm);
+                      const badge = r.status === 'won' ? '<span class="badge badge-green">命中 +' + r.payout + '</span>'
+                          : r.status === 'lost' ? '<span class="badge badge-quiet">未中</span>'
+                          : r.status === 'refunded' ? '<span class="badge badge-quiet">已退</span>'
+                          : '<span class="badge badge-gold">待开奖</span>';
+                      return '<div style="display:flex;align-items:center;gap:8px;font-size:12px;padding:5px 8px;border-radius:6px;background:var(--obsidian);border:1px solid var(--border);">' +
+                          '<span style="color:var(--pure-white);font-weight:500;">' + escP(r.player_name) + '</span>' +
+                          '<span class="smoke">' + escP(r.prop_type === 'score' ? '比分' : r.prop_type === 'overtime' ? '加时' : '最高ACS') + '</span>' +
+                          '<strong style="color:var(--coral-pulse);">' + escP(r.pick) + '</strong>' +
+                          '<span class="smoke" style="font-family:var(--font-mono);">' + Number(r.amount) + '分</span>' +
+                          '<span style="margin-left:auto;display:inline-flex;align-items:center;gap:6px;">' + badge +
+                          (canCan ? '<button type="button" class="btn btn-ghost btn-sm" style="height:22px;padding:0 6px;font-size:11px;" data-pcancel="' + r.id + '">撤注</button>' : '') +
+                          '</span></div>';
+                  }).join('') + '</div>'
+                : '<p class="smoke" style="font-size:12px;margin:4px 0 0;">还没有人参与本场趣味竞猜。</p>';
+
+            inner.innerHTML =
+                '<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--smoke);margin-bottom:8px;font-family:var(--font-mono);">' +
+                '<span>比分池 ' + poolByType.score + '</span><span>加时池 ' + poolByType.overtime + '</span><span>ACS池 ' + poolByType.top_acs + '</span>' +
+                '</div>' + formHtml + adminHtml + listHtml;
+
+            const ptSel = inner.querySelector('[data-pt]');
+            const pkSel = inner.querySelector('[data-pk]');
+            function fillPickOpts() {
+                if (!ptSel || !pkSel) return;
+                const t = ptSel.value;
+                const opts = t === 'score' ? scoreOpts : t === 'overtime' ? otOpts : (acsOpts.length ? acsOpts : ['暂无花名册']);
+                pkSel.innerHTML = opts.map(o => '<option value="' + escP(o) + '">' + escP(o) + '</option>').join('');
+                pkSel.disabled = (t === 'top_acs' && !acsOpts.length);
+            }
+            if (ptSel) { ptSel.addEventListener('change', fillPickOpts); fillPickOpts(); }
+
+            const goBtn = inner.querySelector('[data-pgo]');
+            if (goBtn) goBtn.addEventListener('click', async () => {
+                if (!currentUser) { promptUnifiedLogin(); return; }
+                const t = ptSel.value, pk = pkSel.value, amt = parseInt(inner.querySelector('[data-pa]').value, 10);
+                if (!pk || pk === '暂无花名册') { HWLayout.toast('当前比赛暂无花名册可选', 'err'); return; }
+                if (!amt || amt < 5) { HWLayout.toast('单笔至少下注 5 积分', 'err'); return; }
+                goBtn.disabled = true;
+                const tok = (typeof HWAuth !== 'undefined' && HWAuth.getSessionToken) ? HWAuth.getSessionToken() : null;
+                const r = await supabaseClient.rpc('place_prop_bet', {
+                    p_user_id: currentUser.id, p_season: currentSeason, p_match_id: match.id,
+                    p_prop_type: t, p_pick: pk, p_amount: amt, p_session_token: tok
+                });
+                goBtn.disabled = false;
+                const d = (r && r.data) || {};
+                if (r.error || d.error) { HWLayout.toast('下注失败：' + ((r.error && r.error.message) || d.error), 'err'); return; }
+                if (typeof d.balance === 'number') { currentUser.balance = d.balance; updateUserDisplay(); }
+                HWLayout.toast('趣味竞猜下单成功：' + pk + '（' + amt + ' 分）');
+                renderProps();
+            });
+
+            inner.querySelectorAll('[data-pcancel]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    if (!currentUser) return;
+                    const bid = Number(btn.dataset.pcancel);
+                    const tok = (typeof HWAuth !== 'undefined' && HWAuth.getSessionToken) ? HWAuth.getSessionToken() : null;
+                    const r = await supabaseClient.rpc('cancel_prop_bet', { p_user_id: currentUser.id, p_bet_id: bid, p_session_token: tok });
+                    const d = (r && r.data) || {};
+                    if (r.error || d.error) { HWLayout.toast('撤注失败：' + ((r.error && r.error.message) || d.error), 'err'); return; }
+                    if (typeof d.balance === 'number') { currentUser.balance = d.balance; updateUserDisplay(); }
+                    HWLayout.toast('已撤注并退还积分');
+                    renderProps();
+                });
+            });
+
+            inner.querySelectorAll('[data-psettle]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    if (!currentUser) return;
+                    const t = btn.dataset.psettle;
+                    let suggested = '';
+                    if (t === 'score' && match.score_a != null && match.score_b != null) suggested = match.score_a + ':' + match.score_b;
+                    const opts = t === 'score' ? scoreOpts : t === 'overtime' ? otOpts : acsOpts;
+                    const winPick = await openPropSettleModal_(t, opts, suggested);
+                    if (!winPick) return;
+                    const tok = (typeof HWAuth !== 'undefined' && HWAuth.getSessionToken) ? HWAuth.getSessionToken() : null;
+                    const r = await supabaseClient.rpc('settle_prop_bets', {
+                        p_operator_id: currentUser.id, p_season: currentSeason, p_match_id: match.id,
+                        p_prop_type: t, p_winning_pick: winPick, p_session_token: tok
+                    });
+                    const d = (r && r.data) || {};
+                    if (r.error || d.error) { HWLayout.toast('结算失败：' + ((r.error && r.error.message) || d.error), 'err'); return; }
+                    HWLayout.toast('已结算 ' + (d.settled || 0) + ' 单' + (d.refunded_all ? '（无人命中，已全额退款）' : ''));
+                    updateUserDisplay();
+                    renderProps();
+                });
+            });
+        }
+        renderProps();
+    }
+
+    function openPropSettleModal_(propType, opts, suggested) {
+        return new Promise(resolve => {
+            const escS = HWLayout.escHtml;
+            const ov = document.createElement('div');
+            ov.className = 'modal-backdrop visible';
+            ov.setAttribute('role', 'dialog');
+            ov.setAttribute('aria-modal', 'true');
+            ov.setAttribute('aria-label', '结算趣味竞猜');
+            const label = propType === 'score' ? '实际大比分' : propType === 'overtime' ? '是否出现加时' : '实际单场最高 ACS 选手';
+            const list = opts && opts.length ? opts : [];
+            ov.innerHTML =
+                '<div class="modal-panel" style="max-width:380px;">' +
+                '  <button class="modal-close" type="button" aria-label="关闭">&times;</button>' +
+                '  <span class="modal-eyebrow">Settle Prop</span>' +
+                '  <h3 class="modal-header">结算：' + escS(label) + '</h3>' +
+                '  <div class="modal-body">' +
+                (list.length
+                  ? '<select id="hw-ps-val" class="select" aria-label="' + escS(label) + '" style="width:100%;">' +
+                    list.map(o => '<option value="' + escS(o) + '"' + (o === suggested ? ' selected' : '') + '>' + escS(o) + '</option>').join('') + '</select>'
+                  : '<input id="hw-ps-val" class="input" type="text" aria-label="' + escS(label) + '" value="' + escS(suggested || '') + '" placeholder="输入实际结果" style="width:100%;">') +
+                '  </div>' +
+                '  <div class="modal-footer">' +
+                '    <button type="button" class="btn btn-ghost" data-act="cancel">取消</button>' +
+                '    <button type="button" class="btn btn-primary" data-act="ok">确认派奖</button>' +
+                '  </div>' +
+                '</div>';
+            const done = v => { if (ov.parentNode) ov.parentNode.removeChild(ov); resolve(v); };
+            ov.querySelector('.modal-close').addEventListener('click', () => done(''));
+            ov.querySelector('[data-act="cancel"]').addEventListener('click', () => done(''));
+            ov.querySelector('[data-act="ok"]').addEventListener('click', () => done((ov.querySelector('#hw-ps-val').value || '').trim()));
+            document.body.appendChild(ov);
+        });
+    }
+
+    /* HALF-07：双队赔率走势图（坐标轴刻度 + 起止时间 + 图例 + 悬停 Tooltip） */
     async function loadOddsTrend(match, body) {
         try {
             const r = await supabaseClient.from('bet_odds_snapshots').select('*')
                 .eq('season', currentSeason).eq('match_id', match.id)
-                .order('created_at', { ascending: true }).limit(60);
+                .order('created_at', { ascending: true }).limit(80);
             const rows = (r && r.data) || [];
             if (rows.length < 2) return;
+            const escB = HWLayout.escHtml;
             const wrap = document.createElement('div');
-            wrap.style.cssText = 'margin-top:14px;';
-            wrap.innerHTML = '<div class="smoke" style="font-size:12px; margin-bottom:6px;">赔率走势（' + match.team_a + ' 赔率）</div>' +
-                '<canvas width="520" height="90" style="width:100%; height:90px; display:block;"></canvas>';
+            wrap.style.cssText = 'margin-top:16px; position:relative;';
+            wrap.innerHTML =
+                '<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:12px; margin-bottom:6px;">' +
+                '  <span class="smoke">赔率走势（含本金倍数）</span>' +
+                '  <span style="display:inline-flex; gap:12px;">' +
+                '    <span style="color:#ff4655;">● ' + escB(match.team_a) + '</span>' +
+                '    <span style="color:#38bdf8;">● ' + escB(match.team_b) + '</span>' +
+                '  </span>' +
+                '</div>' +
+                '<canvas width="560" height="146" style="width:100%; height:146px; display:block; cursor:crosshair; border-radius:6px;"></canvas>' +
+                '<div class="odds-tip" hidden style="position:absolute; pointer-events:none; background:rgba(15,20,25,.92); color:#fff; border:1px solid rgba(255,255,255,.15); border-radius:6px; padding:6px 9px; font-size:11.5px; line-height:1.5; white-space:nowrap; z-index:4;"></div>';
             body.appendChild(wrap);
             const cv = wrap.querySelector('canvas');
+            const tip = wrap.querySelector('.odds-tip');
             const ctx = cv.getContext('2d');
-            const vals = rows.map(x => Number(x.rate_a) || 0);
-            const min = Math.min(...vals), max = Math.max(...vals), pad = (max - min) * 0.15 || 0.1;
-            ctx.strokeStyle = '#ff4655'; ctx.lineWidth = 2; ctx.beginPath();
-            vals.forEach((v, i) => {
-                const x = 8 + (cv.width - 16) * (vals.length === 1 ? 0 : i / (vals.length - 1));
-                const y = cv.height - 8 - (cv.height - 16) * ((v - min + pad) / (max - min + 2 * pad));
-                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            const valsA = rows.map(x => Number(x.rate_a) || 0);
+            const valsB = rows.map(x => Number(x.rate_b) || 0);
+            const allV = valsA.concat(valsB).filter(v => v > 0);
+            const rawMin = allV.length ? Math.min(...allV) : 1;
+            const rawMax = allV.length ? Math.max(...allV) : 2;
+            const pad = (rawMax - rawMin) * 0.16 || 0.2;
+            const yMin = Math.max(1, rawMin - pad), yMax = rawMax + pad;
+            const padL = 42, padR = 12, padT = 10, padB = 22;
+            const plotW = cv.width - padL - padR, plotH = cv.height - padT - padB;
+            const xAt = i => padL + plotW * (rows.length === 1 ? 0 : i / (rows.length - 1));
+            const yAt = v => padT + plotH - plotH * ((v - yMin) / Math.max(0.01, yMax - yMin));
+            const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+            const gridCol = isLight ? 'rgba(17,24,39,0.12)' : 'rgba(255,255,255,0.1)';
+            const txtCol = isLight ? '#4b5563' : '#9c9c9d';
+            const draw = (hiIdx) => {
+                ctx.clearRect(0, 0, cv.width, cv.height);
+                ctx.font = '11px monospace';
+                ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+                [yMin, (yMin + yMax) / 2, yMax].forEach(yv => {
+                    const py = yAt(yv);
+                    ctx.strokeStyle = gridCol; ctx.lineWidth = 1;
+                    ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(cv.width - padR, py); ctx.stroke();
+                    ctx.fillStyle = txtCol;
+                    ctx.fillText(yv.toFixed(2) + 'x', padL - 6, py);
+                });
+                const tFirst = rows[0].created_at ? HWLayout.fmtBJ(rows[0].created_at).slice(5, 16) : '起点';
+                const tLast = rows[rows.length - 1].created_at ? HWLayout.fmtBJ(rows[rows.length - 1].created_at).slice(5, 16) : '最新';
+                ctx.textBaseline = 'top'; ctx.fillStyle = txtCol;
+                ctx.textAlign = 'left'; ctx.fillText(tFirst, padL, cv.height - padB + 6);
+                ctx.textAlign = 'right'; ctx.fillText(tLast, cv.width - padR, cv.height - padB + 6);
+                const drawLine = (arr, col) => {
+                    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath();
+                    arr.forEach((v, i) => {
+                        const px = xAt(i), py = yAt(v);
+                        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+                    });
+                    ctx.stroke();
+                };
+                drawLine(valsA, '#ff4655');
+                if (valsB.some(v => v > 0)) drawLine(valsB, '#38bdf8');
+                if (hiIdx >= 0 && hiIdx < rows.length) {
+                    const hx = xAt(hiIdx);
+                    ctx.strokeStyle = txtCol; ctx.lineWidth = 1;
+                    ctx.setLineDash([3, 3]);
+                    ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, padT + plotH); ctx.stroke();
+                    ctx.setLineDash([]);
+                    [[valsA[hiIdx], '#ff4655'], [valsB[hiIdx], '#38bdf8']].forEach(([v, c]) => {
+                        if (!(v > 0)) return;
+                        ctx.fillStyle = c; ctx.beginPath(); ctx.arc(hx, yAt(v), 3.5, 0, Math.PI * 2); ctx.fill();
+                    });
+                }
+            };
+            draw(-1);
+            cv.addEventListener('mousemove', ev => {
+                const rect = cv.getBoundingClientRect();
+                const mx = (ev.clientX - rect.left) * (cv.width / Math.max(1, rect.width));
+                const idx = Math.max(0, Math.min(rows.length - 1, Math.round(((mx - padL) / plotW) * (rows.length - 1))));
+                const pt = rows[idx];
+                draw(idx);
+                tip.hidden = false;
+                const ts = pt.created_at ? HWLayout.fmtBJ(pt.created_at) : '';
+                tip.innerHTML = '<div>' + escB(ts) + '</div>' +
+                    '<div style="color:#ff8a94;">' + escB(match.team_a) + '：' + (Number(pt.rate_a) || 0).toFixed(2) + 'x（池 ' + (pt.pool_a || 0) + '）</div>' +
+                    '<div style="color:#7dd3fc;">' + escB(match.team_b) + '：' + (Number(pt.rate_b) || 0).toFixed(2) + 'x（池 ' + (pt.pool_b || 0) + '）</div>';
+                const leftPct = xAt(idx) / cv.width;
+                tip.style.left = leftPct > 0.62 ? 'auto' : Math.round(leftPct * rect.width + 10) + 'px';
+                tip.style.right = leftPct > 0.62 ? Math.round((1 - leftPct) * rect.width + 10) + 'px' : 'auto';
+                tip.style.top = '26px';
             });
-            ctx.stroke();
+            cv.addEventListener('mouseleave', () => { tip.hidden = true; draw(-1); });
         } catch (e) { /* 快照表未部署则跳过 */ }
     }
 
     function openBetModal(matchId) {
         if (!currentUser) {
             HWLayout.toast('请先登录再进行操作。');
-            loginModal.classList.add('visible');
+            promptUnifiedLogin();
             return;
         }
         const match = allMatchesData.find(m => m.id === matchId);
@@ -748,6 +1006,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (st === 'group-locked') { HWLayout.toast('该组别已被管理员锁定，暂停预测'); return; }
         if (st === 'unscheduled') { HWLayout.toast('对战时间待定，暂未开放竞猜'); return; }
 
+        betModal.dataset.matchId = String(match.id);
         document.getElementById('bet-modal-header').textContent = `${match.team_a} vs ${match.team_b}`;
         document.getElementById('modal-user-balance').textContent = Math.round(currentUser.balance);
         document.getElementById('bet-amount-input').value = '';
@@ -779,11 +1038,14 @@ document.addEventListener('DOMContentLoaded', () => {
             const bB = betsFor.filter(b => b.predicted_winner === match.team_b).reduce((s, b) => s + b.amount, 0);
             const pA = 100 + bA, pB = 100 + bB;
             const onA = selectedTeam === match.team_a;
-            const share = Math.round((onA ? pA : pB) / (pA + pB) * 100);
-            const wPool = onA ? pA : pB;
+            const totalAfter = pA + pB + amt;
+            const share = Math.round(((onA ? pA : pB) + amt) / totalAfter * 100);
+            const wPool = (onA ? pA : pB) + amt;
             const lPool = onA ? pB : pA;
-            const win = amt + Math.ceil((amt / wPool) * lPool);
-            el.textContent = '支持比 ' + share + '% · 猜对预计赢利 +' + win;
+            const profit = Math.ceil((amt / wPool) * lPool);
+            const totalRet = amt + profit;
+            const odds = (totalRet / amt).toFixed(2);
+            el.textContent = '支持比 ' + share + '% · 预计净赚 +' + profit + '（总返还 ' + totalRet + '，约 ' + odds + 'x，以封盘奖池为准）';
         }
         betAmtEl.oninput = updPreview;
         /* 快捷分数：常用金额一键填入；「全部」按当前余额取整 */
@@ -832,7 +1094,8 @@ document.addEventListener('DOMContentLoaded', () => {
             let error = null;
             const rpcRes = await supabaseClient.rpc('place_bet', {
                 p_user_id: currentUser.id, p_season: currentSeason, p_match_id: match.id,
-                p_amount: amount, p_predicted_winner: selectedTeam
+                p_amount: amount, p_predicted_winner: selectedTeam,
+                p_session_token: HWAuth.getSessionToken()
             });
             if (rpcRes.error && /could not find the function|PGRST202/i.test(rpcRes.error.message || '')) {
                 const ins = await supabaseClient.from(betsTable()).insert([{ user_id: currentUser.id, match_id: match.id, amount, predicted_winner: selectedTeam }]);
@@ -873,16 +1136,17 @@ document.addEventListener('DOMContentLoaded', () => {
         
         const officialRoster = allPlayersData
             .filter(p => p.team === teamName && p.group === groupName)
-            .map(p => ({ id: p.id, name: p.name, isSub: false }));
+            .map(p => ({ id: p.id, game_id: p.game_id || '', name: p.name, isSub: false }));
 
+        const escB = HWLayout.escHtml;
         const rosterHTML = `
             <button class="modal-close" type="button" aria-label="关闭" onclick="document.getElementById('roster-modal').classList.remove('visible')">&times;</button>
             <span class="modal-eyebrow">Roster</span>
-            <div class="modal-header">${teamName} (${groupName}) 成员列表</div>
+            <div class="modal-header">${escB(teamName)} (${escB(groupName)}) 成员列表</div>
             <ul class="roster-list">
                 ${officialRoster.length > 0 ? officialRoster.map(player => `
                     <li>
-                        <span style="color:var(--mist); font-weight:700;">${player.name}</span> <span style="font-size: 13px; color:var(--smoke);">(${player.id})</span>
+                        <span style="color:var(--mist); font-weight:700;">${escB(player.name)}</span>${player.game_id ? ` <span style="font-size: 13px; color:var(--smoke);">(${escB(player.game_id)})</span>` : ''}
                     </li>
                 `).join('') : '<li><span style="color:var(--smoke);">暂无该队伍成员信息</span></li>'}
             </ul>
@@ -903,7 +1167,7 @@ document.addEventListener('DOMContentLoaded', () => {
             .order('created_at', { ascending: false });
 
         if (error) {
-            listContainer.innerHTML = `<p style="color:var(--ash)">加载失败：${error.message} (code: ${error.code})</p>`;
+            listContainer.innerHTML = `<p style="color:var(--ash)">加载失败：${HWLayout.escHtml(error.message)} (code: ${HWLayout.escHtml(error.code)})</p>`;
             console.error('获取bets出错:', error);
             return;
         }
@@ -920,7 +1184,7 @@ document.addEventListener('DOMContentLoaded', () => {
             .in('id', userIds);
 
         if (userError) {
-            listContainer.innerHTML = `<p style="color:var(--ash)">加载用户信息失败：${userError.message} (code: ${userError.code})</p>`;
+            listContainer.innerHTML = `<p style="color:var(--ash)">加载用户信息失败：${HWLayout.escHtml(userError.message)} (code: ${HWLayout.escHtml(userError.code)})</p>`;
             console.error('获取users出错:', userError);
             return;
         }
@@ -930,12 +1194,13 @@ document.addEventListener('DOMContentLoaded', () => {
         (users || []).forEach(u => { userMap[u.id] = u.username; });
         const mRef = bets.length ? allMatchesData.find(m => m.id === bets[0].match_id) : null;
         const canCancel = mRef ? matchBetState(mRef) === 'bettable' : false;
+        const escB = HWLayout.escHtml;
 
         listContainer.innerHTML = bets.map(bet => `
             <div class="bet-record">
-                <span>${userMap[bet.user_id] || '匿名'}</span>
-                <span style="color:var(--mist);">支持 ${bet.predicted_winner} <strong>${bet.amount}</strong> 分</span>
-                ${(currentUser && bet.user_id === currentUser.id && canCancel) ? `<button class="cancel-bet-btn" data-bet-id="${bet.id}">撤销</button>` : '<span></span>'}
+                <span>${escB(userMap[bet.user_id] || '匿名')}</span>
+                <span style="color:var(--mist);">支持 ${escB(bet.predicted_winner)} <strong>${Number(bet.amount) || 0}</strong> 分</span>
+                ${(currentUser && bet.user_id === currentUser.id && canCancel) ? `<button class="cancel-bet-btn" data-bet-id="${Number(bet.id)}">撤销</button>` : '<span></span>'}
             </div>`).join('');
 
         document.querySelectorAll('.cancel-bet-btn').forEach(btn => btn.addEventListener('click', handleCancelBet));
@@ -979,25 +1244,58 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        /* 锁定后不可撤注（与下注同一道状态校验） */
+        /* 锁定后不可撤注（与下注同一道状态校验；服务端走 cancel_bet RPC 校验归属与时间锁） */
         const myBet = allBetsData.find(b => b.id === betId);
         const myMatch = myBet ? allMatchesData.find(m => m.id === myBet.match_id) : null;
         if (myMatch && matchBetState(myMatch) !== 'bettable') {
             HWLayout.toast('比赛已锁定或已结算，预测不可撤销', 'err');
             return;
         }
-        const { error } = await supabaseClient.from(betsTable()).delete().eq('id', betId);
-        if (error) { HWLayout.toast('撤销失败: ' + error.message); return; }
+        if (!currentUser) { HWLayout.toast('请先登录', 'err'); return; }
+        const rpcRes = await supabaseClient.rpc('cancel_bet', {
+            p_user_id: currentUser.id,
+            p_season: currentSeason,
+            p_bet_id: betId,
+            p_session_token: HWAuth.getSessionToken()
+        });
+        if (rpcRes.error) {
+            if (/could not find the function|PGRST202/i.test(rpcRes.error.message || '')) {
+                HWLayout.toast('数据库尚未部署撤注接口（cancel_bet），请先执行最新版 install.sql', 'err');
+            } else {
+                HWLayout.toast('撤销失败: ' + rpcRes.error.message, 'err');
+            }
+            return;
+        }
+        if (rpcRes.data && rpcRes.data.error) {
+            HWLayout.toast('撤销失败: ' + rpcRes.data.error, 'err');
+            return;
+        }
         
+        /* HALF-07：撤注成功后也补写赔率快照（best effort） */
+        try {
+            const canceled = allBetsData.find(b => b.id === betId);
+            const cm = canceled ? allMatchesData.find(m => m.id === canceled.match_id) : null;
+            if (cm) {
+                const rest = allBetsData.filter(b => b.match_id === cm.id && b.id !== betId);
+                const pA = rest.filter(b => b.predicted_winner === cm.team_a).reduce((t, b) => t + b.amount, 0);
+                const pB = rest.filter(b => b.predicted_winner === cm.team_b).reduce((t, b) => t + b.amount, 0);
+                await supabaseClient.from('bet_odds_snapshots').insert([{
+                    season: currentSeason, match_id: cm.id, pool_a: pA, pool_b: pB,
+                    rate_a: Math.round(((200 + pA + pB) / (100 + pA)) * 100) / 100,
+                    rate_b: Math.round(((200 + pA + pB) / (100 + pB)) * 100) / 100
+                }]);
+            }
+        } catch (e) { /* snapshots 表未部署则跳过 */ }
+
         HWLayout.toast('撤销成功！');
         await initializePage();
         
         if (betModal.classList.contains('visible')) {
-            const betModalHeader = document.getElementById('bet-modal-header');
-            const matchIdFromModal = allMatchesData.find(m => `${m.team_a} vs ${m.team_b}` === betModalHeader.textContent)?.id;
-            if (matchIdFromModal) {
-                 const match = allMatchesData.find(m => m.id === matchIdFromModal);
-                 loadAndRenderExistingBets(matchIdFromModal, match.group);
+            const matchIdFromModal = Number(betModal.dataset.matchId || 0);
+            const match = matchIdFromModal ? allMatchesData.find(m => m.id === matchIdFromModal) : null;
+            if (match) {
+                 document.getElementById('modal-user-balance').textContent = Math.round((currentUser && currentUser.balance) || 0);
+                 loadAndRenderExistingBets(match.id, match.group);
             }
         }
     }
@@ -1009,10 +1307,11 @@ document.addEventListener('DOMContentLoaded', () => {
         const historyBody = document.getElementById('history-table-body');
         historyBody.innerHTML = '<tr><td colspan="6" style="color:var(--smoke);">计算中...</td></tr>';
         
-        const userBets = allBetsData.filter(b => b.user_id === userId).sort((a,b) => new Date(b.created_at) - new Date(a,b));
+        const userBets = allBetsData.filter(b => b.user_id === userId).sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
         
         if (userBets.length === 0) { historyBody.innerHTML = '<tr><td colspan="6" style="color:var(--smoke);">暂无记录</td></tr>'; historyModal.classList.add('visible'); return; }
 
+        const escB = HWLayout.escHtml;
         historyBody.innerHTML = userBets.map(bet => {
             const match = allMatchesData.find(m => m.id === bet.match_id);
             let status = '待结算', settlement = 'N/A', odds = 'N/A', color = 'var(--mist)';
@@ -1039,8 +1338,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
             return `<tr>
-                <td>${match ? `${match.team_a} vs ${match.team_b}`: '未知比赛'}</td>
-                <td style="color:var(--mist); font-weight:700;">${bet.predicted_winner}</td><td>${bet.amount}</td><td>${odds}</td>
+                <td>${match ? `${escB(match.team_a)} vs ${escB(match.team_b)}`: '未知比赛'}</td>
+                <td style="color:var(--mist); font-weight:700;">${escB(bet.predicted_winner)}</td><td>${Number(bet.amount) || 0}</td><td>${odds}</td>
                 <td>${status}</td><td style="color:${color}; font-weight:700;">${settlement}</td>
             </tr>`;
         }).join('');
@@ -1056,31 +1355,69 @@ document.addEventListener('DOMContentLoaded', () => {
             const totalPredictions = userBets.length;
             let correctPredictions = 0;
             let settledPredictions = 0;
+            const timeline = [];
 
             userBets.forEach(bet => {
                 const match = allMatchesData.find(m => m.id === bet.match_id);
                 if (match && match.score_a !== null && match.score_b !== null && match.score_a !== match.score_b) {
                     settledPredictions++;
                     const winner = match.score_a > match.score_b ? match.team_a : match.team_b;
-                    if (bet.predicted_winner === winner) {
-                        correctPredictions++;
-                    }
+                    const hit = bet.predicted_winner === winner;
+                    if (hit) correctPredictions++;
+                    timeline.push({ t: new Date(match.match_date || bet.created_at || 0).getTime(), hit });
                 }
+            });
+            timeline.sort((a, b) => a.t - b.t);
+            let maxWin = 0, maxLose = 0, curWin = 0, curLose = 0;
+            timeline.forEach(x => {
+                if (x.hit) { curWin++; curLose = 0; if (curWin > maxWin) maxWin = curWin; }
+                else { curLose++; curWin = 0; if (curLose > maxLose) maxLose = curLose; }
             });
 
             const accuracy = settledPredictions > 0 ? ((correctPredictions / settledPredictions) * 100) : 0;
-            return { ...user, predictionCount: totalPredictions, accuracy };
+            return { ...user, predictionCount: totalPredictions, accuracy, maxWin, maxLose, curWin, curLose };
         });
 
-        leaderboardBody.innerHTML = usersWithStats.map((user, index) => `
+        const escL = HWLayout.escHtml;
+        /* FEAT-07：连胜榜（神算子）与连黑榜（毒奶榜） */
+        const sbHost = document.getElementById('streak-boards');
+        if (sbHost) {
+            const winTop = usersWithStats.filter(u => u.maxWin >= 2).sort((a, b) => b.maxWin - a.maxWin || b.curWin - a.curWin || b.accuracy - a.accuracy).slice(0, 5);
+            const loseTop = usersWithStats.filter(u => u.maxLose >= 2).sort((a, b) => b.maxLose - a.maxLose || b.curLose - a.curLose || a.accuracy - b.accuracy).slice(0, 5);
+            if (winTop.length || loseTop.length) {
+                sbHost.hidden = false;
+                const renderMini = (title, tone, list, keyMax, keyCur, unit) =>
+                    '<div style="padding:12px 14px;border-radius:10px;background:var(--graphite);border:1px solid var(--border);">' +
+                    '  <div style="font-size:12px;font-weight:600;color:' + tone + ';margin-bottom:8px;">' + title + '</div>' +
+                    (list.length ? list.map((u, i) =>
+                        '<div style="display:flex;justify-content:space-between;font-size:12.5px;padding:3px 0;border-bottom:1px dashed var(--border);">' +
+                        '  <span>' + (i + 1) + '. ' + escL(u.username) + '</span>' +
+                        '  <span style="font-family:var(--font-mono);color:var(--ash);">最高 ' + u[keyMax] + unit + (u[keyCur] >= 2 ? '（进行中 ' + u[keyCur] + '）' : '') + '</span>' +
+                        '</div>'
+                    ).join('') : '<div class="smoke" style="font-size:12px;">暂无 ≥2 场记录</div>') +
+                    '</div>';
+                sbHost.innerHTML =
+                    renderMini('连胜榜 · 神算子', 'var(--success-green)', winTop, 'maxWin', 'curWin', '连红') +
+                    renderMini('连黑榜 · 毒奶榜', 'var(--tone-coral)', loseTop, 'maxLose', 'curLose', '连黑');
+            } else {
+                sbHost.hidden = true;
+            }
+        }
+
+        leaderboardBody.innerHTML = usersWithStats.map((user, index) => {
+            const streakTxt = user.curWin >= 2 ? `<span style="color:var(--success-green);">${user.curWin}连红</span>`
+                : user.curLose >= 2 ? `<span style="color:var(--tone-coral);">${user.curLose}连黑</span>`
+                : '—';
+            return `
             <tr>
                 <td style="color:var(--smoke); font-weight:700;">${index + 1}</td>
-                <td class="username-cell" data-user-id="${user.id}" data-username="${user.username}">${user.username}</td>
+                <td class="username-cell" data-user-id="${Number(user.id)}" data-username="${escL(user.username)}">${escL(user.username)}</td>
                 <td style="color:var(--mist); font-weight:700;">${Math.round(user.balance)}</td>
                 <td>${user.predictionCount}</td>
                 <td style="color:var(--success-green); font-weight:700;">${user.accuracy.toFixed(1)}%</td>
+                <td style="font-family:var(--font-mono);font-size:12px;">${streakTxt} <span class="smoke">/ 最高${user.maxWin}</span></td>
             </tr>
-        `).join('');
+        `}).join('');
 
         document.querySelectorAll('.username-cell').forEach(cell => {
             cell.addEventListener('click', (e) => {

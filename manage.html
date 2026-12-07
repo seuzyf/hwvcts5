@@ -853,12 +853,22 @@
         /* 同一场且还有未落盘的输入 → 优先保留内存值（切视图/看板不该丢东西） */
         var live = (editorState && editorState.fixture && editorState.fixture.id === fx.id && dirty) ? editorState : null;
         var draft = live || readDraft(fx);
+        var initialMaps = mapRows.length ? mapRows.map(rowToMap) : (
+            (fx.veto_result && Array.isArray(fx.veto_result.maps) && fx.veto_result.maps.length)
+                ? fx.veto_result.maps.map(function (vm) {
+                    var fm = freshMap(fx);
+                    fm.map = vm.map || '';
+                    if (vm.atkTeam === 'a' || vm.atkTeam === 'b') fm.firstAtk = vm.atkTeam;
+                    return fm;
+                })
+                : [freshMap(fx)]
+        );
         editorState = {
             fixture: fx,
             stage: fx.stage || (draft && draft.stage) || '小组赛',
             date: draft ? draft.date : toLocalInput(fx.match_date),
             link: draft ? draft.link : (fx.link || ''),
-            maps: hydrateMapNames_(draft && draft.maps ? draft.maps : (mapRows.length ? mapRows.map(rowToMap) : [freshMap(fx)]))
+            maps: hydrateMapNames_(draft && draft.maps ? draft.maps : initialMaps)
         };
         dirty = false;
         window.__warnedOnce = false;

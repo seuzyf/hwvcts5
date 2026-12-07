@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="HWVCTS 无畏契约在线地图 BP（Veto）工具：支持 BO1 / BO3 / BO5 Ban-Pick 与攻防选边、实时观战与赛程回填。">
+  <meta property="og:title" content="在线地图 BP · HWVCTS">
+  <meta property="og:description" content="标准 BO1 / BO3 / BO5 地图禁选与攻防选边，支持双方队长联机与观众实时观战。">
+  <meta property="og:type" content="website">
+  <title>在线地图 BP · HWVCTS</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
+  <link rel="stylesheet" href="css/theme.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="js/auth.js"></script>
+  <script src="js/layout.js"></script>
+  <style>
+    .vt-setup { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; align-items: end; }
+    .vt-field label { display: block; font-size: 11px; color: var(--smoke); font-family: var(--font-mono); letter-spacing: .05em; margin-bottom: 5px; }
+    .vt-pool-checks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .vt-pool-pill {
+      display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px;
+      border-radius: var(--r-pill); border: 1px solid var(--border); background: var(--graphite);
+      font-size: 12px; color: var(--ash); cursor: pointer; user-select: none;
+      transition: border-color var(--t-hover) var(--ease-out), background var(--t-hover) var(--ease-out);
+    }
+    .vt-pool-pill.on { border-color: var(--coral-pulse); color: var(--pure-white); background: color-mix(in srgb, var(--coral-pulse) 14%, var(--graphite)); }
+    .vt-pool-pill input { display: none; }
+
+    .vt-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+      padding: 16px 20px; border-radius: var(--r-card); background: var(--graphite);
+      border: 1px solid var(--border); margin-top: 16px;
+    }
+    .vt-banner.turn-a { border-color: color-mix(in srgb, var(--tone-coral) 60%, var(--border)); }
+    .vt-banner.turn-b { border-color: color-mix(in srgb, var(--info-blue) 60%, var(--border)); }
+    .vt-banner.done   { border-color: color-mix(in srgb, var(--success-green) 60%, var(--border)); }
+    .vt-turn-title { font-size: 18px; font-weight: 700; color: var(--pure-white); }
+    .vt-turn-sub { font-size: 12.5px; color: var(--smoke); margin-top: 3px; }
+    .vt-teams-bar { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+    .vt-ta { color: var(--tone-coral); }
+    .vt-tb { color: var(--info-blue); }
+
+    .vt-map-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 12px; margin-top: 16px;
+    }
+    .vt-map-card {
+      position: relative; padding: 18px 14px; border-radius: 12px; text-align: left;
+      background: var(--ink); border: 1px solid var(--border); color: var(--pure-white);
+      cursor: pointer; font: inherit;
+      transition: transform var(--t-hover) var(--ease-out), border-color var(--t-hover) var(--ease-out), opacity var(--t-hover) var(--ease-out);
+    }
+    .vt-map-card:hover:not(:disabled) { transform: translateY(-2px); border-color: var(--coral-pulse); }
+    .vt-map-card:disabled { cursor: default; }
+    .vt-map-card.ban { opacity: .42; border-style: dashed; background: var(--obsidian); }
+    .vt-map-card.ban .vt-mname { text-decoration: line-through; color: var(--smoke); }
+    .vt-map-card.pick-a { border-color: var(--tone-coral); background: color-mix(in srgb, var(--tone-coral) 10%, var(--ink)); }
+    .vt-map-card.pick-b { border-color: var(--info-blue); background: color-mix(in srgb, var(--info-blue) 10%, var(--ink)); }
+    .vt-map-card.decider { border-color: var(--tone-gold); background: color-mix(in srgb, var(--tone-gold) 10%, var(--ink)); }
+    .vt-mname { font-size: 16px; font-weight: 600; display: block; }
+    .vt-mtag { font-size: 11px; font-family: var(--font-mono); color: var(--smoke); margin-top: 6px; display: block; }
+    .vt-mside { font-size: 11.5px; color: var(--success-green); margin-top: 4px; display: block; font-weight: 500; }
+
+    .vt-side-prompt {
+      margin-top: 14px; padding: 14px 18px; border-radius: 12px;
+      background: color-mix(in srgb, var(--tone-gold) 10%, var(--ink));
+      border: 1px solid color-mix(in srgb, var(--tone-gold) 50%, var(--border));
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    }
+
+    .vt-log { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+    .vt-step-row {
+      display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 8px;
+      background: var(--obsidian); border: 1px solid var(--border); font-size: 13px;
+    }
+    .vt-step-row.active { border-color: var(--coral-pulse); background: var(--graphite); }
+    .vt-step-num { font-family: var(--font-mono); font-size: 11px; color: var(--smoke); min-width: 26px; }
+
+    .vt-result-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 12px; }
+    .vt-res-card { padding: 14px 16px; border-radius: 12px; background: var(--graphite); border: 1px solid var(--border); }
+    .vt-res-card .idx { font-family: var(--font-mono); font-size: 11px; color: var(--smoke); }
+    .vt-res-card .mp { font-size: 18px; font-weight: 700; color: var(--pure-white); margin: 4px 0; }
+    .vt-res-card .meta { font-size: 12px; color: var(--ash); }
+  </style>
+</head>
+<body data-page="veto">
+  <main class="page"><div class="container">
+    <header class="page-header flex-between">
+      <div>
+        <span class="eyebrow">Map Veto · BP</span>
+        <h1 class="page-title">在线地图 BP 工具</h1>
+        <p class="page-sub" id="vt-sub">支持 BO1 / BO3 / BO5 标准禁选与攻防选边，可联机观战或本地快速模拟。</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-ghost btn-sm" id="vt-new-btn" hidden>+ 新建 BP</button>
+        <a class="btn btn-ghost btn-sm" id="vt-back-schedule" href="schedule.html">← 返回赛程</a>
+      </div>
+    </header>
+    <div id="event-bar" hidden></div>
+
+    <!-- 创建 / 选择房间面板 -->
+    <section class="card" id="vt-setup-card">
+      <div class="block-head">
+        <h2>发起地图 BP</h2>
+        <span class="smoke" style="font-size:12px;">关联赛程后支持实时观战与一键回填选图</span>
+      </div>
+      <div class="vt-setup">
+        <div class="vt-field">
+          <label for="vt-season">赛季</label>
+          <select id="vt-season" class="select"></select>
+        </div>
+        <div class="vt-field" style="grid-column: span 2;">
+          <label for="vt-fixture">关联赛程（可选）</label>
+          <select id="vt-fixture" class="select"><option value="">不关联（自由/本地模式）</option></select>
+        </div>
+        <div class="vt-field">
+          <label for="vt-format">赛制</label>
+          <select id="vt-format" class="select">
+            <option value="BO1">BO1（单图决胜）</option>
+            <option value="BO3" selected>BO3（三局两胜）</option>
+            <option value="BO5">BO5（五局三胜）</option>
+          </select>
+        </div>
+        <div class="vt-field">
+          <label for="vt-team-a">A 队名称</label>
+          <input id="vt-team-a" class="input" type="text" placeholder="输入 A 队" value="A 队">
+        </div>
+        <div class="vt-field">
+          <label for="vt-team-b">B 队名称</label>
+          <input id="vt-team-b" class="input" type="text" placeholder="输入 B 队" value="B 队">
+        </div>
+        <div class="vt-field">
+          <label for="vt-first">先手（首个 Ban 队）</label>
+          <div style="display:flex;gap:6px;">
+            <select id="vt-first" class="select" style="flex:1;">
+              <option value="a">A 队先手</option>
+              <option value="b">B 队先手</option>
+            </select>
+            <button type="button" class="btn btn-ghost btn-sm" id="vt-coin" title="随机抛硬币决定先手">抛硬币</button>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:14px;">
+        <div class="flex-between" style="gap:8px;flex-wrap:wrap;">
+          <span style="font-size:12px;color:var(--smoke);">有效图池（已选 <b id="vt-pool-count" style="color:var(--pure-white);">7</b> 张 · 建议 7 张奇数图池）</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-ghost btn-sm" id="vt-pool-std">默认 7 图</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="vt-pool-all">全选 13 图</button>
+          </div>
+        </div>
+        <div class="vt-pool-checks" id="vt-pool-checks"></div>
+      </div>
+
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;">
+        <button type="button" class="btn btn-primary" id="vt-start-online">创建联机 BP 房间</button>
+        <button type="button" class="btn btn-ghost" id="vt-start-local">本地快速模拟（不写库）</button>
+      </div>
+
+      <div id="vt-recent-wrap" style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border);" hidden>
+        <div style="font-size:12px;color:var(--smoke);margin-bottom:8px;">近期联机 BP 房间（点击观战 / 继续操作）</div>
+        <div class="list" id="vt-recent-list"></div>
+      </div>
+    </section>
+
+    <!-- 进行中 / 观战舞台 -->
+    <div id="vt-stage" hidden>
+      <div class="vt-banner" id="vt-banner">
+        <div>
+          <div class="vt-teams-bar">
+            <span class="vt-ta" id="vt-lbl-a">A 队</span>
+            <span class="smoke" style="font-weight:400;">vs</span>
+            <span class="vt-tb" id="vt-lbl-b">B 队</span>
+            <span class="badge badge-quiet" id="vt-lbl-fmt">BO3</span>
+            <span class="badge badge-blue" id="vt-lbl-mode">联机实时</span>
+          </div>
+          <div class="vt-turn-title" id="vt-turn-title" style="margin-top:6px;">等待开始…</div>
+          <div class="vt-turn-sub" id="vt-turn-sub"></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost btn-sm" id="vt-copy-link" hidden>复制观战链接</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="vt-refresh-btn" hidden>立即刷新</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="vt-undo-btn">撤销一步</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="vt-copy-text">复制文字战报</button>
+          <button type="button" class="btn btn-primary btn-sm" id="vt-apply-btn" hidden>回填赛程选图</button>
+        </div>
+      </div>
+
+      <div class="vt-side-prompt" id="vt-side-prompt" hidden>
+        <strong id="vt-side-text" style="color:var(--pure-white);">请选攻防</strong>
+        <button type="button" class="btn btn-primary btn-sm" data-pick-side="atk">选择先攻（Attack）</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-pick-side="def">选择先守（Defense）</button>
+      </div>
+
+      <div class="vt-map-grid" id="vt-map-grid"></div>
+
+      <section class="card mt-16" id="vt-result-card" hidden>
+        <div class="block-head">
+          <h2>最终选图与先攻</h2>
+          <span class="badge badge-green">BP 完成</span>
+        </div>
+        <div class="vt-result-cards" id="vt-result-cards"></div>
+      </section>
+
+      <section class="card mt-16">
+        <div class="block-head">
+          <h2>BP 流程记录</h2>
+          <span class="smoke" style="font-size:12px;" id="vt-role-note"></span>
+        </div>
+        <div class="vt-log" id="vt-log"></div>
+      </section>
+    </div>
+  </div></main>
+
+<script>
+(function () {
+  'use strict';
+  var sb = HWLayout.supa();
+  var esc = HWLayout.escHtml;
+  var ALL_MAPS = (HWLayout.VALORANT_MAPS && HWLayout.VALORANT_MAPS.length)
+    ? HWLayout.VALORANT_MAPS.slice()
+    : ['源工重镇','隐世修所','霓虹町','亚海悬城','幽邃地窟','森寒冬港','微风岛屿','莲华古城','日落之城','深海明珠','裂变峡谷','盐海矿镇','天枢云阙'];
+  var DEFAULT_7 = ['源工重镇','隐世修所','霓虹町','亚海悬城','幽邃地窟','莲华古城','日落之城'];
+
+  var params = null;
+  try { params = new URLSearchParams(window.location.search); } catch (e) {}
+  var currentSeason = HWLayout.validSeasonKey((params && params.get('season')) || 's6');
+  var urlFixtureId = params && params.get('fixture') ? Number(params.get('fixture')) : null;
+  var urlVetoId = params && params.get('id') ? Number(params.get('id')) : null;
+
+  var boundEvent = null;
+  var fixtures = [];
+  var myCapSide = ''; // 'both' | 'a' | 'b' | '' (viewer)
+  var session = null; // current veto object
+  var isLocal = false;
+  var selectedPool = new Set(DEFAULT_7);
+
+  /* 生成标准 BO1 / BO3 / BO5 步骤（支持任意 >= need 的图池数量） */
+  function buildSteps(format, poolLen, firstTeam) {
+    var f = firstTeam === 'b' ? 'b' : 'a';
+    var s = f === 'a' ? 'b' : 'a';
+    var steps = [];
+    function add(actor, action, mapNo) {
+      steps.push({ actor: actor, action: action, mapNo: mapNo || null, map: null, sideActor: null, atkTeam: null });
+    }
+    var picksNeeded = format === 'BO1' ? 0 : (format === 'BO3' ? 2 : 4);
+    var bansTotal = Math.max(0, poolLen - picksNeeded - 1);
+
+    if (format === 'BO1') {
+      for (var i = 0; i < bansTotal; i++) add(i % 2 === 0 ? f : s, 'ban');
+      steps.push({ actor: 'auto', action: 'decider', mapNo: 1, map: null, sideActor: s, atkTeam: null });
+      return steps;
+    }
+    if (format === 'BO3') {
+      var preBans = Math.min(2, bansTotal);
+      for (var b1 = 0; b1 < preBans; b1++) add(b1 % 2 === 0 ? f : s, 'ban');
+      steps.push({ actor: f, action: 'pick', mapNo: 1, map: null, sideActor: s, atkTeam: null });
+      steps.push({ actor: s, action: 'pick', mapNo: 2, map: null, sideActor: f, atkTeam: null });
+      for (var b2 = preBans; b2 < bansTotal; b2++) add(b2 % 2 === 0 ? f : s, 'ban');
+      steps.push({ actor: 'auto', action: 'decider', mapNo: 3, map: null, sideActor: f, atkTeam: null });
+      return steps;
+    }
+    /* BO5 */
+    var pre5 = Math.min(2, bansTotal);
+    for (var k1 = 0; k1 < pre5; k1++) add(k1 % 2 === 0 ? f : s, 'ban');
+    steps.push({ actor: f, action: 'pick', mapNo: 1, map: null, sideActor: s, atkTeam: null });
+    steps.push({ actor: s, action: 'pick', mapNo: 2, map: null, sideActor: f, atkTeam: null });
+    steps.push({ actor: f, action: 'pick', mapNo: 3, map: null, sideActor: s, atkTeam: null });
+    steps.push({ actor: s, action: 'pick', mapNo: 4, map: null, sideActor: f, atkTeam: null });
+    for (var k2 = pre5; k2 < bansTotal; k2++) add(k2 % 2 === 0 ? f : s, 'ban');
+    steps.push({ actor: 'auto', action: 'decider', mapNo: 5, map: null, sideActor: f, atkTeam: null });
+    return steps;
+  }
+
+  function minPoolFor(fmt) { return fmt === 'BO1' ? 3 : fmt === 'BO3' ? 5 : 5; }
+
+  function renderPoolChecks() {
+    var box = document.getElementById('vt-pool-checks');
+    if (!box) return;
+    box.innerHTML = ALL_MAPS.map(function (mp) {
+      var on = selectedPool.has(mp);
+      return '<label class="vt-pool-pill' + (on ? ' on' : '') + '">' +
+        '<input type="checkbox" value="' + esc(mp) + '"' + (on ? ' checked' : '') + '>' + esc(mp) + '</label>';
+    }).join('');
+    document.getElementById('vt-pool-count').textContent = selectedPool.size;
+    Array.prototype.forEach.call(box.querySelectorAll('input'), function (cb) {
+      cb.addEventListener('change', function () {
+        if (cb.checked) selectedPool.add(cb.value); else selectedPool.delete(cb.value);
+        cb.parentNode.classList.toggle('on', cb.checked);
+        document.getElementById('vt-pool-count').textContent = selectedPool.size;
+      });
+    });
+  }
+
+  function loadSeasonsAndFixtures() {
+    var sel = document.getElementById('vt-season');
+    return HWLayout.getSeasons().then(function (list) {
+      var rows = (list && list.length) ? list.slice().reverse() : [
+        { season_key: 's6', name: '第六赛季' }, { season_key: 's5', name: '第五赛季' }
+      ];
+      if (!rows.some(function (r) { return String(r.season_key).toLowerCase() === currentSeason; })) {
+        rows.unshift({ season_key: currentSeason, name: currentSeason.toUpperCase() + ' 赛季' });
+      }
+      sel.innerHTML = rows.map(function (r) {
+        var sk = HWLayout.validSeasonKey(r.season_key);
+        return '<option value="' + esc(sk) + '"' + (sk === currentSeason ? ' selected' : '') + '>' + esc(r.name || sk.toUpperCase()) + '</option>';
+      }).join('');
+      return loadFixtures();
+    });
+  }
+
+  function loadFixtures() {
+    var schT = HWLayout.seasonTable(currentSeason, 'match_schedule');
+    var fsel = document.getElementById('vt-fixture');
+    return sb.from(schT).select('id, "group", match_id, team_a, team_b, match_date, score_a, score_b')
+      .order('match_date', { ascending: true })
+      .then(function (r) {
+        fixtures = (r && !r.error && r.data) || [];
+        fsel.innerHTML = '<option value="">不关联（自由/本地模式）</option>' +
+          fixtures.map(function (f) {
+            var done = f.score_a != null && f.score_b != null && !(Number(f.score_a) === 0 && Number(f.score_b) === 0);
+            var tag = done ? (' [' + f.score_a + ':' + f.score_b + ']') : '';
+            return '<option value="' + f.id + '">' + esc((f.group ? f.group + ' · ' : '') + f.team_a + ' vs ' + f.team_b + tag) + '</option>';
+          }).join('');
+        if (urlFixtureId) {
+          fsel.value = String(urlFixtureId);
+          applySelectedFixture();
+        }
+      }, function () { fixtures = []; });
+  }
+
+  function applySelectedFixture() {
+    var id = Number(document.getElementById('vt-fixture').value || 0);
+    var fx = fixtures.find(function (f) { return f.id === id; });
+    if (!fx) return;
+    document.getElementById('vt-team-a').value = fx.team_a || 'A 队';
+    document.getElementById('vt-team-b').value = fx.team_b || 'B 队';
+    if (boundEvent && boundEvent.format) {
+      var m = String(boundEvent.format).match(/BO\s*([135])/i);
+      if (m) document.getElementById('vt-format').value = 'BO' + m[1];
+    }
+  }
+
+  function loadRecentSessions() {
+    var wrap = document.getElementById('vt-recent-wrap');
+    var listEl = document.getElementById('vt-recent-list');
+    sb.from('match_veto_sessions')
+      .select('id, season, fixture_id, team_a, team_b, format, status, updated_at')
+      .order('updated_at', { ascending: false }).limit(8)
+      .then(function (r) {
+        if (!r || r.error || !r.data || !r.data.length) { wrap.hidden = true; return; }
+        wrap.hidden = false;
+        listEl.innerHTML = r.data.map(function (x) {
+          var badge = x.status === 'done'
+            ? '<span class="badge badge-green">已完成</span>'
+            : '<span class="badge badge-gold">进行中</span>';
+          return '<a class="list-item" href="veto.html?id=' + x.id + '" style="text-decoration:none;color:inherit;">' +
+            '<span class="li-main"><span class="li-title">' + esc(x.team_a) + ' vs ' + esc(x.team_b) +
+            ' <span class="badge badge-quiet">' + esc(x.format) + '</span></span>' +
+            '<span class="li-sub">' + esc((x.season || 's6').toUpperCase()) + ' · 更新于 ' + esc(HWLayout.fmtBJ ? HWLayout.fmtBJ(x.updated_at) : String(x.updated_at || '').slice(0, 16)) + '</span></span>' +
+            '<span class="li-end">' + badge + '</span></a>';
+        }).join('');
+      }, function () { wrap.hidden = true; });
+  }
+
+  function resolveCapPermission(s) {
+    if (isLocal) { myCapSide = 'both'; return Promise.resolve('both'); }
+    var u = (typeof HWAuth !== 'undefined' && HWAuth.getSession) ? HWAuth.getSession() : null;
+    if (!u) { myCapSide = ''; return Promise.resolve(''); }
+    var sk = HWLayout.validSeasonKey(s.season || currentSeason);
+    return HWLayout.access(sk, boundEvent).then(function (perms) {
+      if (perms && (perms.isAdmin || perms.isOrganizer)) { myCapSide = 'both'; return 'both'; }
+      var stT = HWLayout.seasonTable(sk, 'player_stats');
+      return sb.from(stT).select('user_id, game_id, team, role').then(function (r) {
+        var rows = (r && !r.error && r.data) || [];
+        var hitA = false, hitB = false;
+        rows.forEach(function (p) {
+          if (p.role !== '队长') return;
+          var isMe = (p.user_id != null && String(p.user_id) === String(u.id)) ||
+            (u.game_id && p.game_id && String(p.game_id).trim().toLowerCase() === String(u.game_id).trim().toLowerCase());
+          if (!isMe) return;
+          if (p.team === s.team_a) hitA = true;
+          if (p.team === s.team_b) hitB = true;
+        });
+        if (hitA && hitB) myCapSide = 'both';
+        else if (hitA) myCapSide = 'a';
+        else if (hitB) myCapSide = 'b';
+        else if (s.created_by && String(s.created_by) === String(u.id)) myCapSide = 'both';
+        else myCapSide = '';
+        return myCapSide;
+      }, function () { myCapSide = ''; return ''; });
+    }, function () { myCapSide = ''; return ''; });
+  }
+
+  function canActAs(side) {
+    if (isLocal || myCapSide === 'both') return true;
+    return myCapSide === side;
+  }
+
+  function teamLabel(s, side) { return side === 'a' ? s.team_a : s.team_b; }
+
+  function computeResultMaps(s) {
+    return (s.steps || []).filter(function (st) {
+      return (st.action === 'pick' || st.action === 'decider') && st.map;
+    }).map(function (st, i) {
+      return {
+        mapNo: st.mapNo || (i + 1),
+        map: st.map,
+        pickedBy: st.action === 'decider' ? 'decider' : st.actor,
+        atkTeam: st.atkTeam || null
+      };
+    });
+  }
+
+  function autoAdvanceDecider(s) {
+    var st = s.steps[s.current_step];
+    if (!st) { s.status = 'done'; return; }
+    if (st.action === 'decider' && !st.map) {
+      var used = {};
+      s.steps.forEach(function (x) { if (x.map) used[x.map] = 1; });
+      var left = s.pool.filter(function (mp) { return !used[mp]; });
+      if (left.length === 1) st.map = left[0];
+    }
+    if (st.action === 'decider' && st.map && st.atkTeam) {
+      s.current_step = s.steps.length;
+      s.status = 'done';
+    }
+  }
+
+  function persistSession() {
+    session.result_maps = computeResultMaps(session);
+    if (isLocal || !session.id) { renderStage(); return Promise.resolve(); }
+    return sb.from('match_veto_sessions').update({
+      steps: session.steps,
+      current_step: session.current_step,
+      status: session.status,
+      result_maps: session.result_maps,
+      updated_at: new Date().toISOString()
+    }).eq('id', session.id).then(function (r) {
+      if (r && r.error) HWLayout.toast('同步失败：' + r.error.message, 'err');
+      renderStage();
+    });
+  }
+
+  function pickMap(mapName) {
+    if (!session || session.status === 'done') return;
+    var st = session.steps[session.current_step];
+    if (!st || st.map) return;
+    if (!canActAs(st.actor)) { HWLayout.toast('当前为「' + teamLabel(session, st.actor) + '」操作回合', 'info'); return; }
+    st.map = mapName;
+    if (st.action === 'ban') {
+      session.current_step++;
+      autoAdvanceDecider(session);
+    }
+    persistSession();
+  }
+
+  function pickSide(choice) {
+    if (!session || session.status === 'done') return;
+    var st = session.steps[session.current_step];
+    if (!st || !st.map || !st.sideActor || st.atkTeam) return;
+    if (!canActAs(st.sideActor)) { HWLayout.toast('当前应由「' + teamLabel(session, st.sideActor) + '」选择攻防', 'info'); return; }
+    var other = st.sideActor === 'a' ? 'b' : 'a';
+    st.atkTeam = (choice === 'atk') ? st.sideActor : other;
+    session.current_step++;
+    if (session.current_step >= session.steps.length) session.status = 'done';
+    else autoAdvanceDecider(session);
+    persistSession();
+  }
+
+  function undoStep() {
+    if (!session) return;
+    if (!isLocal && myCapSide !== 'both') { HWLayout.toast('联机模式下仅管理员或创建者可撤销', 'err'); return; }
+    var idx = Math.min(session.current_step, session.steps.length - 1);
+    while (idx >= 0) {
+      var st = session.steps[idx];
+      if (st.atkTeam) { st.atkTeam = null; session.current_step = idx; session.status = 'active'; return persistSession(); }
+      if (st.map && st.action !== 'decider') { st.map = null; session.current_step = idx; session.status = 'active'; return persistSession(); }
+      if (st.map && st.action === 'decider') { st.map = null; }
+      idx--;
+    }
+    HWLayout.toast('已在第一步', 'info');
+  }
+
+  function formatReportText(s) {
+    var lines = ['【HWVCTS 地图 BP】' + s.team_a + ' vs ' + s.team_b + '（' + s.format + '）'];
+    s.steps.forEach(function (st, i) {
+      if (!st.map) return;
+      if (st.action === 'ban') lines.push((i + 1) + '. ' + teamLabel(s, st.actor) + ' BAN ' + st.map);
+      else if (st.action === 'pick') {
+        var sideTxt = st.atkTeam ? ('（' + teamLabel(s, st.atkTeam) + ' 先攻）') : '';
+        lines.push((i + 1) + '. ' + teamLabel(s, st.actor) + ' PICK 图' + st.mapNo + ' ' + st.map + sideTxt);
+      } else {
+        var dTxt = st.atkTeam ? ('（' + teamLabel(s, st.atkTeam) + ' 先攻）') : '';
+        lines.push((i + 1) + '. 决胜图 图' + st.mapNo + ' ' + st.map + dTxt);
+      }
+    });
+    return lines.join('\n');
+  }
+
+  function renderStage() {
+    if (!session) return;
+    document.getElementById('vt-setup-card').hidden = true;
+    document.getElementById('vt-stage').hidden = false;
+    document.getElementById('vt-new-btn').hidden = false;
+    document.getElementById('vt-lbl-a').textContent = session.team_a;
+    document.getElementById('vt-lbl-b').textContent = session.team_b;
+    document.getElementById('vt-lbl-fmt').textContent = session.format;
+    document.getElementById('vt-lbl-mode').textContent = isLocal ? '本地模拟' : ('联机房间 #' + session.id);
+    document.getElementById('vt-copy-link').hidden = isLocal;
+    document.getElementById('vt-refresh-btn').hidden = isLocal;
+    document.getElementById('vt-undo-btn').hidden = (!isLocal && myCapSide !== 'both');
+
+    var roleText = isLocal ? '本地模式（可操作双方）'
+      : myCapSide === 'both' ? '你的身份：管理员 / 主持人（可操作双方）'
+      : myCapSide === 'a' ? ('你的身份：' + session.team_a + ' 队长')
+      : myCapSide === 'b' ? ('你的身份：' + session.team_b + ' 队长')
+      : '你的身份：观众（实时观战 · 自动同步）';
+    document.getElementById('vt-role-note').textContent = roleText;
+
+    var cur = session.steps[session.current_step];
+    var banner = document.getElementById('vt-banner');
+    var titleEl = document.getElementById('vt-turn-title');
+    var subEl = document.getElementById('vt-turn-sub');
+    var sidePrompt = document.getElementById('vt-side-prompt');
+    banner.className = 'vt-banner';
+
+    var awaitingSide = !!(cur && cur.map && cur.sideActor && !cur.atkTeam && session.status !== 'done');
+    if (session.status === 'done' || !cur) {
+      banner.classList.add('done');
+      titleEl.textContent = '地图 BP 已完成';
+      subEl.textContent = '可复制文字战报发送到比赛群' + (session.fixture_id ? '，或一键回填到赛程选图。' : '。');
+      sidePrompt.hidden = true;
+    } else if (awaitingSide) {
+      banner.classList.add(cur.sideActor === 'a' ? 'turn-a' : 'turn-b');
+      var stName = teamLabel(session, cur.sideActor);
+      titleEl.textContent = '等待 ' + stName + ' 为「' + cur.map + '」选攻防';
+      subEl.textContent = canActAs(cur.sideActor) ? '请在下方选择先攻或先守。' : '等待对方队长选择中…';
+      sidePrompt.hidden = !canActAs(cur.sideActor);
+      document.getElementById('vt-side-text').textContent = '图 ' + cur.mapNo + ' · ' + cur.map + ' — 由 ' + stName + ' 选择攻防：';
+    } else {
+      banner.classList.add(cur.actor === 'a' ? 'turn-a' : 'turn-b');
+      var actorName = teamLabel(session, cur.actor);
+      var verb = cur.action === 'ban' ? '禁用（BAN）' : '选择（PICK 图 ' + cur.mapNo + '）';
+      titleEl.textContent = '轮到 ' + actorName + ' ' + verb;
+      subEl.textContent = canActAs(cur.actor) ? '点击下方可用地图完成本轮操作。' : '等待对方队长操作中…';
+      sidePrompt.hidden = true;
+    }
+
+    /* 地图状态索引 */
+    var statusByMap = {};
+    session.steps.forEach(function (st) {
+      if (st.map) statusByMap[st.map] = st;
+    });
+    var canClickMap = !!(cur && !cur.map && session.status !== 'done' && canActAs(cur.actor));
+    document.getElementById('vt-map-grid').innerHTML = session.pool.map(function (mp) {
+      var st = statusByMap[mp];
+      var cls = 'vt-map-card', tag = '待选', sideTxt = '';
+      if (st) {
+        if (st.action === 'ban') { cls += ' ban'; tag = 'BAN · ' + teamLabel(session, st.actor); }
+        else if (st.action === 'pick') {
+          cls += (st.actor === 'a' ? ' pick-a' : ' pick-b');
+          tag = '图 ' + st.mapNo + ' PICK · ' + teamLabel(session, st.actor);
+          if (st.atkTeam) sideTxt = teamLabel(session, st.atkTeam) + ' 先攻';
+        } else {
+          cls += ' decider';
+          tag = '图 ' + st.mapNo + ' 决胜图（Decider）';
+          if (st.atkTeam) sideTxt = teamLabel(session, st.atkTeam) + ' 先攻';
+        }
+      } else if (canClickMap) {
+        tag = cur.action === 'ban' ? '点击 BAN' : '点击 PICK';
+      }
+      return '<button type="button" class="' + cls + '" data-vmap="' + esc(mp) + '"' + (st || !canClickMap ? ' disabled' : '') + '>' +
+        '<span class="vt-mname">' + esc(mp) + '</span>' +
+        '<span class="vt-mtag">' + esc(tag) + '</span>' +
+        (sideTxt ? '<span class="vt-mside">' + esc(sideTxt) + '</span>' : '') +
+        '</button>';
+    }).join('');
+
+    /* 最终结果卡 & 回填按钮 */
+    var resMaps = computeResultMaps(session);
+    var resCard = document.getElementById('vt-result-card');
+    resCard.hidden = session.status !== 'done' || !resMaps.length;
+    if (!resCard.hidden) {
+      document.getElementById('vt-result-cards').innerHTML = resMaps.map(function (rm) {
+        var who = rm.pickedBy === 'decider' ? '决胜图' : (teamLabel(session, rm.pickedBy) + ' 选图');
+        var atk = rm.atkTeam ? (teamLabel(session, rm.atkTeam) + ' 先攻') : '未选边';
+        return '<div class="vt-res-card"><div class="idx">MAP ' + rm.mapNo + ' · ' + esc(who) + '</div>' +
+          '<div class="mp">' + esc(rm.map) + '</div><div class="meta">' + esc(atk) + '</div></div>';
+      }).join('');
+    }
+    var applyBtn = document.getElementById('vt-apply-btn');
+    applyBtn.hidden = !(session.status === 'done' && session.fixture_id && !isLocal && myCapSide !== '');
+
+    /* 步骤日志 */
+    document.getElementById('vt-log').innerHTML = session.steps.map(function (st, i) {
+      var isCur = session.status !== 'done' && i === session.current_step;
+      var desc = '';
+      if (st.action === 'ban') {
+        desc = '<span class="badge badge-quiet">BAN</span> <b>' + esc(teamLabel(session, st.actor)) + '</b> ' +
+          (st.map ? ('禁用 ' + esc(st.map)) : '<span class="smoke">待操作…</span>');
+      } else if (st.action === 'pick') {
+        desc = '<span class="badge ' + (st.actor === 'a' ? 'badge-coral' : 'badge-blue') + '">PICK 图' + st.mapNo + '</span> <b>' + esc(teamLabel(session, st.actor)) + '</b> ' +
+          (st.map ? ('选择 ' + esc(st.map)) : '<span class="smoke">待选图…</span>') +
+          (st.atkTeam ? (' · <span style="color:var(--success-green);">' + esc(teamLabel(session, st.atkTeam)) + ' 先攻</span>') : (st.map ? ' · <span class="smoke">待 ' + esc(teamLabel(session, st.sideActor)) + ' 选边</span>' : ''));
+      } else {
+        desc = '<span class="badge badge-gold">决胜图 图' + st.mapNo + '</span> ' +
+          (st.map ? ('<b>' + esc(st.map) + '</b>') : '<span class="smoke">自动产生</span>') +
+          (st.atkTeam ? (' · <span style="color:var(--success-green);">' + esc(teamLabel(session, st.atkTeam)) + ' 先攻</span>') : (st.map ? ' · <span class="smoke">待 ' + esc(teamLabel(session, st.sideActor)) + ' 选边</span>' : ''));
+      }
+      return '<div class="vt-step-row' + (isCur ? ' active' : '') + '"><span class="vt-step-num">#' + (i + 1) + '</span><span>' + desc + '</span></div>';
+    }).join('');
+  }
+
+  function startVeto(online) {
+    var fmt = document.getElementById('vt-format').value || 'BO3';
+    var teamA = (document.getElementById('vt-team-a').value || '').trim() || 'A 队';
+    var teamB = (document.getElementById('vt-team-b').value || '').trim() || 'B 队';
+    var first = document.getElementById('vt-first').value === 'b' ? 'b' : 'a';
+    var pool = ALL_MAPS.filter(function (m) { return selectedPool.has(m); });
+    var minNeed = minPoolFor(fmt);
+    if (pool.length < minNeed) { HWLayout.toast(fmt + ' 至少需要选择 ' + minNeed + ' 张地图', 'err'); return; }
+    var fxId = Number(document.getElementById('vt-fixture').value || 0) || null;
+    var fx = fxId ? fixtures.find(function (f) { return f.id === fxId; }) : null;
+    var steps = buildSteps(fmt, pool.length, first);
+    var u = (typeof HWAuth !== 'undefined' && HWAuth.getSession) ? HWAuth.getSession() : null;
+
+    var payload = {
+      season: currentSeason,
+      event_id: boundEvent ? boundEvent.id : null,
+      fixture_id: fxId,
+      'group': (fx && fx.group) || '',
+      team_a: teamA, team_b: teamB, format: fmt,
+      pool: pool, steps: steps, current_step: 0,
+      first_team: first, status: 'active', result_maps: [],
+      created_by: u ? u.id : null
+    };
+
+    if (!online) {
+      isLocal = true;
+      session = payload;
+      myCapSide = 'both';
+      renderStage();
+      return;
+    }
+    if (!u) {
+      HWLayout.toast('创建联机房间请先登录（也可点「本地快速模拟」）', 'err');
+      if (typeof HWAuth !== 'undefined' && HWAuth.openModal) HWAuth.openModal({ stay: true }).catch(function () {});
+      return;
+    }
+    sb.from('match_veto_sessions').insert([payload]).select('*').single().then(function (r) {
+      if (r && r.error) {
+        HWLayout.toast('创建联机房间失败（若尚未执行最新 install.sql，请先使用本地模拟）：' + r.error.message, 'err');
+        return;
+      }
+      isLocal = false;
+      session = r.data;
+      try { history.replaceState(null, '', 'veto.html?id=' + session.id); } catch (e) {}
+      resolveCapPermission(session).then(renderStage);
+      HWLayout.toast('联机 BP 房间 #' + session.id + ' 已创建，可复制链接邀请对方队长与观众');
+    });
+  }
+
+  function pollOnlineSession() {
+    if (isLocal || !session || !session.id) return;
+    sb.from('match_veto_sessions').select('*').eq('id', session.id).maybeSingle().then(function (r) {
+      if (!r || r.error || !r.data) return;
+      if (r.data.updated_at !== session.updated_at || r.data.current_step !== session.current_step || r.data.status !== session.status) {
+        session = r.data;
+        renderStage();
+      }
+    }, function () {});
+  }
+
+  function applyToSchedule() {
+    if (!session || !session.fixture_id) return;
+    var sk = HWLayout.validSeasonKey(session.season || currentSeason);
+    var schT = HWLayout.seasonTable(sk, 'match_schedule');
+    var resMaps = computeResultMaps(session);
+    sb.from(schT).update({ veto_result: { veto_id: session.id, format: session.format, maps: resMaps, at: new Date().toISOString() } })
+      .eq('id', session.fixture_id).then(function (r) {
+        if (r && r.error) {
+          HWLayout.toast('回填失败（请确认已执行 install.sql 5.10）：' + r.error.message, 'err');
+          return;
+        }
+        HWLayout.toast('已回填选图与先攻到赛程（' + resMaps.map(function (x) { return x.map; }).join(' → ') + '）');
+      });
+  }
+
+  function openExistingSession(id) {
+    sb.from('match_veto_sessions').select('*').eq('id', id).maybeSingle().then(function (r) {
+      if (!r || r.error || !r.data) {
+        HWLayout.toast('未找到 BP 房间 #' + id, 'err');
+        return;
+      }
+      isLocal = false;
+      session = r.data;
+      resolveCapPermission(session).then(renderStage);
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    renderPoolChecks();
+    document.getElementById('vt-pool-std').addEventListener('click', function () { selectedPool = new Set(DEFAULT_7); renderPoolChecks(); });
+    document.getElementById('vt-pool-all').addEventListener('click', function () { selectedPool = new Set(ALL_MAPS); renderPoolChecks(); });
+    document.getElementById('vt-season').addEventListener('change', function (e) {
+      currentSeason = HWLayout.validSeasonKey(e.target.value);
+      loadFixtures();
+    });
+    document.getElementById('vt-fixture').addEventListener('change', applySelectedFixture);
+    document.getElementById('vt-coin').addEventListener('click', function () {
+      var pick = Math.random() < 0.5 ? 'a' : 'b';
+      document.getElementById('vt-first').value = pick;
+      var nm = pick === 'a' ? (document.getElementById('vt-team-a').value || 'A 队') : (document.getElementById('vt-team-b').value || 'B 队');
+      HWLayout.toast('抛硬币结果：' + nm + ' 先手！', 'info');
+    });
+    document.getElementById('vt-start-online').addEventListener('click', function () { startVeto(true); });
+    document.getElementById('vt-start-local').addEventListener('click', function () { startVeto(false); });
+    document.getElementById('vt-new-btn').addEventListener('click', function () {
+      session = null; isLocal = false;
+      document.getElementById('vt-stage').hidden = true;
+      document.getElementById('vt-setup-card').hidden = false;
+      document.getElementById('vt-new-btn').hidden = true;
+      try { history.replaceState(null, '', 'veto.html'); } catch (e) {}
+      loadRecentSessions();
+    });
+    document.getElementById('vt-map-grid').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-vmap]');
+      if (!btn || btn.disabled) return;
+      pickMap(btn.dataset.vmap);
+    });
+    document.getElementById('vt-side-prompt').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-pick-side]');
+      if (!btn) return;
+      pickSide(btn.dataset.pickSide);
+    });
+    document.getElementById('vt-undo-btn').addEventListener('click', undoStep);
+    document.getElementById('vt-refresh-btn').addEventListener('click', function () { pollOnlineSession(); HWLayout.toast('已刷新状态', 'info'); });
+    document.getElementById('vt-copy-link').addEventListener('click', function () {
+      var url = window.location.href;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(function () { HWLayout.toast('已复制观战链接'); });
+      }
+    });
+    document.getElementById('vt-copy-text').addEventListener('click', function () {
+      if (!session) return;
+      var txt = formatReportText(session);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(function () { HWLayout.toast('已复制 BP 文字战报'); });
+      }
+    });
+    document.getElementById('vt-apply-btn').addEventListener('click', applyToSchedule);
+
+    /* 复用全局时钟总线做观战自动同步（严禁页面自建 setInterval） */
+    if (typeof HWLayout.clock === 'function') {
+      HWLayout.clock(pollOnlineSession);
+    }
+
+    HWLayout.resolveEvent().then(function (ev) {
+      boundEvent = ev;
+      if (ev) {
+        currentSeason = HWLayout.seasonKey(ev);
+        var back = document.getElementById('vt-back-schedule');
+        if (back) back.href = 'schedule.html?event=' + ev.id;
+      }
+      HWLayout.eventBar({ event: ev });
+      return loadSeasonsAndFixtures();
+    }).then(function () {
+      loadRecentSessions();
+      if (urlVetoId) {
+        openExistingSession(urlVetoId);
+      } else if (urlFixtureId) {
+        /* 若该赛程已有进行中/已完成的 BP 会话则自动打开 */
+        sb.from('match_veto_sessions').select('id')
+          .eq('season', currentSeason).eq('fixture_id', urlFixtureId)
+          .order('updated_at', { ascending: false }).limit(1).maybeSingle()
+          .then(function (r) { if (r && !r.error && r.data && r.data.id) openExistingSession(r.data.id); }, function () {});
+      }
+    });
+  });
+})();
+</script>
+</body>
+</html>

@@ -107,19 +107,68 @@ setTimeout(()=>{
   ok('首发 2 人从花名册预填', body.querySelectorAll('input[data-k="name"]')[0].value==='张三', body.querySelectorAll('input[data-k="name"]')[0].value);
   ok('游戏 ID 联动预填', body.querySelectorAll('.ptable')[0].querySelector('input[data-k="name"]').value==='张三');
 
-  // 填比分 → 大比分自动
+  // 快捷比分按钮：13:□ 与 ⇄ 互换
   const card=body.querySelector('.map-card');
-  const mapSel=card.querySelector('select[data-k="map"]'); mapSel.value='源工重镇'; mapSel.dispatchEvent(new w.Event('change',{bubbles:true}));
   const ai=card.querySelector('input[data-k="a"]'), bi=card.querySelector('input[data-k="b"]');
-  ai.value='13'; ai.dispatchEvent(new w.Event('input',{bubbles:true}));
+  const qA13=card.querySelector('[data-qs="a13"]');
+  const qSwap=card.querySelector('[data-qs="swap"]');
+  qA13.click();
+  ok('快捷比分 13:□ 填入 A=13', ai.value==='13', ai.value);
   bi.value='9';  bi.dispatchEvent(new w.Event('input',{bubbles:true}));
+  qSwap.click();
+  ok('快捷比分 ⇄ 互换为 9:13', ai.value==='9' && bi.value==='13', ai.value+':'+bi.value);
+  qSwap.click();
+
+  // 填比分 → 大比分自动
+  const mapSel=card.querySelector('select[data-k="map"]'); mapSel.value='源工重镇'; mapSel.dispatchEvent(new w.Event('change',{bubbles:true}));
   ok('大比分自动变 1 : 0', body.querySelector('[data-series]').textContent==='1 : 0', body.querySelector('[data-series]').textContent);
   ok('单图胜负提示', /阿尔法 胜/.test(card.textContent), card.querySelector('.map-win') && card.querySelector('.map-win').textContent);
   ok('系列赛说明按 BO3 计算', /BO3/.test(body.querySelector('[data-series-note]').textContent), body.querySelector('[data-series-note]').textContent);
 
-  // 加一图
+  // 单元格直接粘贴 245/20/14/5/3 & 实时小计/体检
+  const firstAcs=card.querySelector('.ptable tbody tr[data-side="a"][data-i="0"] input[data-k="acs"]');
+  const pasteEvt=new w.Event('paste',{bubbles:true,cancelable:true});
+  pasteEvt.clipboardData={items:[],getData:()=>'245/20/14/5/3'};
+  firstAcs.dispatchEvent(pasteEvt);
+  const firstK=card.querySelector('.ptable tbody tr[data-side="a"][data-i="0"] input[data-k="k"]');
+  const firstFb=card.querySelector('.ptable tbody tr[data-side="a"][data-i="0"] input[data-k="fb"]');
+  ok('单元格直接粘贴斜杠战绩自动拆填', firstAcs.value==='245' && firstK.value==='20' && firstFb.value==='3', [firstAcs.value,firstK.value,firstFb.value].join('/'));
+  ok('实时底部小计条更新回合与 K/D/A', /回合 22/.test(card.querySelector('[data-map-foot]').textContent) && /20\/14\/5/.test(card.querySelector('[data-map-foot]').textContent), card.querySelector('[data-map-foot]').textContent);
+
+  // FB > K 即时标红警告，随后改回合法值自动消除
+  firstFb.value='25'; firstFb.dispatchEvent(new w.Event('input',{bubbles:true}));
+  ok('首杀 > 击杀即时标红且底部提示', firstFb.classList.contains('cell-err') && /首杀 > 击杀/.test(card.querySelector('[data-map-foot]').textContent));
+  firstFb.value='3'; firstFb.dispatchEvent(new w.Event('input',{bubbles:true}));
+  ok('修正后标红立即清除', !firstFb.classList.contains('cell-err'));
+
+  // 键盘 ↓ 竖向同列跳到下一行
+  firstAcs.focus();
+  firstAcs.dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
+  const secondAcs=card.querySelector('.ptable tbody tr[data-side="a"][data-i="1"] input[data-k="acs"]');
+  ok('方向键 ↓ 竖向跳到下一行同列', d.activeElement===secondAcs);
+
+  // 粘贴速填弹窗：解析英文英雄别名并预览填入
+  card.querySelector('[data-paste-map]').click();
+  const pmTa=d.getElementById('hw-pm-text');
+  ok('粘贴速填弹窗打开', !!pmTa);
+  pmTa.value='李四 jett 210 18 12 4 2';
+  pmTa.dispatchEvent(new w.Event('input',{bubbles:true}));
+  const pmMode=d.getElementById('hw-pm-mode'); pmMode.value='a'; pmMode.dispatchEvent(new w.Event('change',{bubbles:true}));
+  ok('粘贴速填预览识别中文/英文英雄（jett→捷风）', /捷风/.test(d.getElementById('hw-pm-prev').textContent));
+  d.querySelector('.modal-backdrop [data-act="cancel"]').click();
+
+  // 加一图（并沿用上一图首发名单）
+  const subName=card.querySelector('.ptable tbody tr[data-side="a"][data-i="2"] input[data-k="name"]');
+  subName.value='替补甲'; subName.dispatchEvent(new w.Event('input',{bubbles:true}));
   body.querySelector('[data-add-map]').click();
   ok('加一图后有两图', body.querySelectorAll('.map-card').length===2);
+  const map2Sub=body.querySelectorAll('.map-card')[1].querySelector('.ptable tbody tr[data-side="a"][data-i="2"] input[data-k="name"]');
+  ok('加一图自动沿用上一图首发/替补名单', map2Sub && map2Sub.value==='替补甲', map2Sub && map2Sub.value);
+
+  // 清空第 1 图数字（恢复 clean 断言）不误删名单；然后保留 13:9
+  const allDl=body.querySelectorAll('datalist[id]');
+  const uniqueDl=new Set(Array.from(allDl).map(x=>x.id));
+  ok('多图共享唯一 datalist ID（无重复 id）', allDl.length===2 && uniqueDl.size===2, 'got '+allDl.length);
 
   // 查看看板
   const boardBtn=d.querySelector('#view-switch [data-view="board"]');

@@ -153,7 +153,7 @@
                     <div class="filter-bar" id="pv-chips" style="margin-bottom:14px;"></div>
                     <label class="form-label" for="pv-oldpwd">当前密码</label>
                     <input class="input" id="pv-oldpwd" type="password" autocomplete="current-password">
-                    <label class="form-label" for="pv-newpwd">新密码（至少 4 位）</label>
+                    <label class="form-label" for="pv-newpwd">新密码（至少 6 位）</label>
                     <input class="input" id="pv-newpwd" type="password" autocomplete="new-password">
                     <div class="modal-actions">
                         <button class="btn btn-danger-ghost" id="pv-logout" type="button">退出登录</button>
@@ -426,7 +426,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 var op2 = HWAuth.getSession();
                 return HWAuth.getClient().rpc('set_user_role', {
-                    p_operator_id: op2 ? op2.id : null, p_user_id: row.user_id, p_role: 'organizer'
+                    p_operator_id: op2 ? op2.id : null, p_user_id: row.user_id, p_role: 'organizer',
+                    p_session_token: HWAuth.getSessionToken()
                 }).then(function (r2) {
                         if (r2.error) throw new Error(r2.error.message);
                         if (r2.data && r2.data.error) throw new Error(r2.data.error);
@@ -451,7 +452,26 @@ document.addEventListener('DOMContentLoaded', () => {
                 var rows = (res && !res.error && res.data) || [];
                 document.getElementById('perm-count').textContent = rows.length + ' 个账号';
                 if (!rows.length) { host.innerHTML = '<div class="empty-state">暂无账号。</div>'; return; }
-                host.innerHTML = rows.map(function (u) {
+                var permPage = 1, permPageSize = 20;
+                function renderPermSlice() {
+                    var total = rows.length;
+                    var pages = permPageSize > 0 ? Math.max(1, Math.ceil(total / permPageSize)) : 1;
+                    if (permPage > pages) permPage = pages;
+                    var slice = permPageSize > 0 ? rows.slice((permPage - 1) * permPageSize, permPage * permPageSize) : rows;
+                    var pagerHtml = total > 20
+                        ? '<div class="flex-between" style="gap:8px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--smoke);">' +
+                          '  <span>第 ' + permPage + ' / ' + pages + ' 页 · 共 ' + total + ' 个账号</span>' +
+                          '  <div style="display:inline-flex;gap:6px;align-items:center;">' +
+                          '    <select id="adm-perm-ps" class="select" aria-label="账号每页条数" style="height:28px;font-size:12px;">' +
+                          '      <option value="20"' + (permPageSize === 20 ? ' selected' : '') + '>20 / 页</option>' +
+                          '      <option value="50"' + (permPageSize === 50 ? ' selected' : '') + '>50 / 页</option>' +
+                          '      <option value="0"' + (permPageSize === 0 ? ' selected' : '') + '>全部</option>' +
+                          '    </select>' +
+                          '    <button type="button" class="btn btn-ghost btn-sm" id="adm-perm-prev"' + (permPage <= 1 ? ' disabled' : '') + '>上一页</button>' +
+                          '    <button type="button" class="btn btn-ghost btn-sm" id="adm-perm-next"' + (permPage >= pages ? ' disabled' : '') + '>下一页</button>' +
+                          '  </div></div>'
+                        : '';
+                    host.innerHTML = slice.map(function (u) {
                     var role = u.role || 'member';
                     var targetIdx = ROLE_ORDER.indexOf(role);
                     if (targetIdx < 0) targetIdx = 0;
@@ -477,8 +497,17 @@ document.addEventListener('DOMContentLoaded', () => {
                             : '<button class="btn btn-danger-ghost btn-sm" data-ban-user="' + u.id + '" type="button">封禁</button>') +
                         '<button class="btn btn-danger-ghost btn-sm" data-role-reset="' + u.id + '" type="button">重置密码</button>' +
                         '</div>';
-                }).join('');
-                bindRowActions(host);
+                    }).join('') + pagerHtml;
+                    var ps = document.getElementById('adm-perm-ps');
+                    if (ps) ps.addEventListener('change', function () { permPageSize = parseInt(ps.value, 10) || 0; permPage = 1; renderPermSlice(); });
+                    var pv = document.getElementById('adm-perm-prev');
+                    if (pv) pv.addEventListener('click', function () { if (permPage > 1) { permPage--; renderPermSlice(); } });
+                    var nx = document.getElementById('adm-perm-next');
+                    if (nx) nx.addEventListener('click', function () { if (permPage < pages) { permPage++; renderPermSlice(); } });
+                    bindRowActions(host);
+                    bindPermRoleSave(host);
+                }
+                function bindPermRoleSave(host) {
                 host.querySelectorAll('[data-role-save]').forEach(function (b) {
                     b.addEventListener('click', function () {
                         var id = parseInt(b.dataset.roleSave, 10);
@@ -493,7 +522,8 @@ document.addEventListener('DOMContentLoaded', () => {
                            等于谁都能给自己升管理员。 */
                         var op = HWAuth.getSession();
                         HWAuth.getClient().rpc('set_user_role', {
-                            p_operator_id: op ? op.id : null, p_user_id: id, p_role: role
+                            p_operator_id: op ? op.id : null, p_user_id: id, p_role: role,
+                            p_session_token: HWAuth.getSessionToken()
                         }).then(function (r) {
                             if (r.error) throw new Error(r.error.message);
                             var body = (r && r.data) || {};
@@ -524,6 +554,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         });
                     });
                 });
+                }
+                renderPermSlice();
             }).catch(function () { host.innerHTML = '<div class="empty-state">加载失败。</div>'; });
     }
 
@@ -898,7 +930,8 @@ document.addEventListener('DOMContentLoaded', () => {
             p_operator_id: me ? me.id : null,
             p_user_id: uid,
             p_delta: delta,
-            p_reason: reason
+            p_reason: reason,
+            p_session_token: HWAuth.getSessionToken()
         }).then(function (res) {
             if (res.error) {
                 var missing = res.error.code === 'PGRST202' ||
@@ -942,11 +975,18 @@ document.addEventListener('DOMContentLoaded', () => {
             renderMyRegistrants();
         };
         if (banScope === 'global') {
-            sb.from('site_users').update({ banned: true, banned_reason: reason, banned_until: until }).eq('id', uid)
-                .then(function (r) {
-                    if (r.error) throw new Error(r.error.message);
-                    done('账号已被封禁', '原因：' + reason + (until ? '，解封时间：' + until : '，永久封禁'));
-                }).catch(function (e) { HWLayout.toast('封禁失败: ' + (e.message || e), 'err'); });
+            sb.rpc('set_user_ban', {
+                p_operator_id: me ? me.id : null,
+                p_user_id: uid,
+                p_banned: true,
+                p_reason: reason,
+                p_until: until || null,
+                p_session_token: HWAuth.getSessionToken()
+            }).then(function (r) {
+                if (r.error) throw new Error(r.error.message);
+                if (r.data && r.data.error) throw new Error(r.data.error);
+                done('账号已被封禁', '原因：' + reason + (until ? '，解封时间：' + until : '，永久封禁'));
+            }).catch(function (e) { HWLayout.toast('封禁失败: ' + (e.message || e), 'err'); });
         } else {
             if (!banEventId) return;
             sb.from('event_bans').select('id').eq('event_id', banEventId).eq('user_id', uid).maybeSingle()
@@ -969,24 +1009,39 @@ document.addEventListener('DOMContentLoaded', () => {
             okText: '解除封禁'
         }).then(function (ok) {
             if (!ok) return;
-            HWAuth.getClient().from('site_users').update({ banned: false, banned_reason: '', banned_until: null }).eq('id', uid)
-                .then(function (r) {
-                    if (r.error) throw new Error(r.error.message);
-                    HWLayout.notifyUser(uid, '封禁已解除', '你的账号已恢复正常使用。', 'index.html');
-                    /* 解封是"会丢东西"的操作（风险重新回到场上）：给 8 秒反悔窗口 */
-                    HWLayout.toast('已解除封禁', 'ok', {
-                        duration: 8000,
-                        action: {
-                            label: '撤销',
-                            onClick: function () {
-                                HWAuth.getClient().from('site_users')
-                                    .update({ banned: true, banned_reason: '（撤销解封）' }).eq('id', uid)
-                                    .then(function (r2) {
-                                        if (r2 && r2.error) { HWLayout.toast('撤回失败：' + r2.error.message, 'err'); return; }
-                                        HWLayout.toast('已恢复封禁');
-                                        if (HWLayout.isAdminNow()) loadPermUsers();
-                                    });
-                            }
+            var me = HWAuth.getSession();
+            HWAuth.getClient().rpc('set_user_ban', {
+                p_operator_id: me ? me.id : null,
+                p_user_id: uid,
+                p_banned: false,
+                p_reason: '',
+                p_until: null,
+                p_session_token: HWAuth.getSessionToken()
+            }).then(function (r) {
+                if (r.error) throw new Error(r.error.message);
+                if (r.data && r.data.error) throw new Error(r.data.error);
+                HWLayout.notifyUser(uid, '封禁已解除', '你的账号已恢复正常使用。', 'index.html');
+                /* 解封是"会丢东西"的操作（风险重新回到场上）：给 8 秒反悔窗口 */
+                HWLayout.toast('已解除封禁', 'ok', {
+                    duration: 8000,
+                    action: {
+                        label: '撤销',
+                        onClick: function () {
+                            var me2 = HWAuth.getSession();
+                            HWAuth.getClient().rpc('set_user_ban', {
+                                p_operator_id: me2 ? me2.id : null,
+                                p_user_id: uid,
+                                p_banned: true,
+                                p_reason: '（撤销解封）',
+                                p_until: null,
+                                p_session_token: HWAuth.getSessionToken()
+                            }).then(function (r2) {
+                                if (r2 && r2.error) { HWLayout.toast('撤回失败：' + r2.error.message, 'err'); return; }
+                                if (r2 && r2.data && r2.data.error) { HWLayout.toast('撤回失败：' + r2.data.error, 'err'); return; }
+                                HWLayout.toast('已恢复封禁');
+                                if (HWLayout.isAdminNow()) loadPermUsers();
+                            });
+                        }
                         }
                     });
                     if (HWLayout.isAdminNow()) loadPermUsers();
@@ -1323,14 +1378,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!pwd) return;
         HWAuth.verifyOwnPassword(pwd).then(function (ok) {
             if (!ok) { HWLayout.toast('密码不正确，已取消生成', 'err'); return; }
-            /* 带上本账号凭据哈希：服务端据此确认"确实是这个 superadmin 在操作"。
-               站点是自建登录，auth.uid() 恒为空，p_operator_id 单独不可信。 */
-            return HWAuth.ownCredentialHash().then(function (hash) {
-                if (!hash) { HWLayout.toast('无法读取当前账号凭据，请重新登录', 'err'); return; }
+            /* 由刚输入的明文密码经公开盐派生本账号凭据哈希，并附带服务端 session_token */
+            return HWAuth.ownCredentialHash(pwd).then(function (hash) {
+                if (!hash) { HWLayout.toast('无法生成凭据校验，请重新登录', 'err'); return; }
                 return sb2().rpc('generate_admin_code', {
                     p_operator_id: me.id, p_ttl_minutes: ttl,
                     p_note: document.getElementById('code-note').value.trim(),
-                    p_operator_hash: hash
+                    p_operator_hash: hash,
+                    p_session_token: HWAuth.getSessionToken()
                 });
             });
         }).then(function (r) {
@@ -1351,7 +1406,7 @@ document.addEventListener('DOMContentLoaded', () => {
         var host = document.getElementById('code-list');
         var me = HWAuth.getSession();
         if (!host || !me) return;
-        sb2().rpc('list_admin_codes', { p_operator_id: me.id }).then(function (r) {
+        sb2().rpc('list_admin_codes', { p_operator_id: me.id, p_session_token: HWAuth.getSessionToken() }).then(function (r) {
             if (r.error || !r.data || r.data.error) {
                 host.innerHTML = '<div class="empty-state">口令功能未就绪：请先执行 supabase/install.sql。</div>'; return;
             }
@@ -1370,10 +1425,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }).join('');
             host.querySelectorAll('[data-revoke]').forEach(function (b) {
                 b.addEventListener('click', function () {
-                    HWAuth.ownCredentialHash().then(function (hash) {
-                      return sb2().rpc('revoke_admin_code', {
-                        p_operator_id: me.id, p_code_id: parseInt(b.dataset.revoke, 10), p_operator_hash: hash
-                      });
+                    sb2().rpc('revoke_admin_code', {
+                        p_operator_id: me.id, p_code_id: parseInt(b.dataset.revoke, 10),
+                        p_operator_hash: null, p_session_token: HWAuth.getSessionToken()
                     })
                         .then(function (r) {
                             if (r.error || (r.data && r.data.error)) { HWLayout.toast('撤销失败：' + ((r.data && r.data.error) || r.error.message), 'err'); return; }
@@ -1382,7 +1436,10 @@ document.addEventListener('DOMContentLoaded', () => {
                                 action: {
                                     label: '撤销此操作',
                                     onClick: function () {
-                                        sb2().rpc('restore_admin_code', { p_operator_id: me.id, p_code_id: parseInt(b.dataset.revoke, 10) })
+                                        sb2().rpc('restore_admin_code', {
+                                            p_operator_id: me.id, p_code_id: parseInt(b.dataset.revoke, 10),
+                                            p_session_token: HWAuth.getSessionToken()
+                                        })
                                             .then(function (r2) {
                                                 if (r2.error || (r2.data && r2.data.error)) { HWLayout.toast('撤回失败：口令已不可恢复', 'err'); return; }
                                                 HWLayout.toast('已恢复口令');
@@ -1428,7 +1485,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 var key = document.getElementById('season-key').value.trim().toLowerCase();
                 var name = document.getElementById('season-name').value.trim();
                 if (!/^s[0-9]{1,3}$/.test(key)) { HWLayout.toast('赛季 key 格式应为 s+数字，如 s7', 'err'); return; }
-                sb2().rpc('create_season_tables', { p_operator_id: me.id, p_key: key, p_name: name })
+                sb2().rpc('create_season_tables', {
+                    p_operator_id: me.id, p_key: key, p_name: name,
+                    p_session_token: HWAuth.getSessionToken()
+                })
                     .then(function (r) {
                         if (r.error || (r.data && r.data.error)) { HWLayout.toast('新建失败：' + ((r.data && r.data.error) || r.error.message || '请先执行 install.sql'), 'err'); return; }
                         HWLayout.toast('赛季 ' + key + ' 已创建（全套数据表就绪）');
@@ -1482,18 +1542,29 @@ document.addEventListener('DOMContentLoaded', () => {
                 return auditUsers;
             }, function () { auditUsers = {}; return auditUsers; });
         ensureUsers.then(function () {
-            var q = sb.from('audit_log').select('*').order('created_at', { ascending: false })
-                .range(auditPage * 50, auditPage * 50 + 49);
-            var act = document.getElementById('audit-action').value;
-            if (act) q = q.eq('action', act);
+            var me = HWAuth.getSession();
+            var act = document.getElementById('audit-action').value || null;
             var from = document.getElementById('audit-from').value;
             var to = document.getElementById('audit-to').value;
-            if (from) q = q.gte('created_at', from + 'T00:00:00+08:00');
-            if (to) q = q.lte('created_at', to + 'T23:59:59+08:00');
-            return q;
+            return sb.rpc('list_audit_log', {
+                p_operator_id: me ? me.id : null,
+                p_action: act,
+                p_from: from ? (from + 'T00:00:00+08:00') : null,
+                p_to: to ? (to + 'T23:59:59+08:00') : null,
+                p_limit: 50,
+                p_offset: auditPage * 50,
+                p_session_token: HWAuth.getSessionToken()
+            });
         }).then(function (r) {
-            if (r.error) { host.innerHTML = HWLayout.stateHtml('error', { message: '审计表未就绪，请先执行 install.sql。', retryId: 'audit-retry' }); wireAuditRetry(); return; }
-            var rows = r.data || [];
+            if (r.error || (r.data && r.data.error)) {
+                var msg = (r.data && r.data.error) || (r.error && /could not find the function|PGRST202/i.test(r.error.message || '')
+                    ? '审计查询接口（list_audit_log）尚未部署，请先执行最新版 install.sql。'
+                    : (r.error && r.error.message) || '审计日志加载失败。');
+                host.innerHTML = HWLayout.stateHtml('error', { message: msg, retryId: 'audit-retry' });
+                wireAuditRetry();
+                return;
+            }
+            var rows = (r.data && Array.isArray(r.data.rows)) ? r.data.rows : [];
             var kw = document.getElementById('audit-actor').value.trim().toLowerCase();
             if (kw) rows = rows.filter(function (x) {
                 var u = auditUsers[x.actor_id] || {};
@@ -1598,7 +1669,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     var me = HWAuth.getSession();
                     var reason = window.prompt('退款原因（必填，将通知/记录在案）：', '');
                     if (!reason) return;
-                    sb2().rpc('refund_redemption', { p_operator_id: me.id, p_redemption_id: parseInt(b.dataset.refund, 10), p_reason: reason })
+                    sb2().rpc('refund_redemption', {
+                        p_operator_id: me.id, p_redemption_id: parseInt(b.dataset.refund, 10),
+                        p_reason: reason, p_session_token: HWAuth.getSessionToken()
+                    })
                         .then(function (r) {
                             if (r.error || (r.data && r.data.error)) { HWLayout.toast('退款失败：' + ((r.data && r.data.error) || r.error.message), 'err'); return; }
                             HWLayout.toast('已退款：积分返还、库存回补完成');
