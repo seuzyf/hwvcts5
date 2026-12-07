@@ -225,7 +225,8 @@ console.log('\n[SQL & 契约] P0 / SEC 关键不变量');
     /function public\.place_prop_bet/.test(sql) &&
     /function public\.cancel_prop_bet/.test(sql) &&
     /function public\.settle_prop_bets/.test(sql) &&
-    !/insert into public\.points_ledger\s*\([^)]*created_by/.test(sql));
+    !/insert into public\.points_ledger\s*\([^)]*created_by/.test(sql) &&
+    !/_is_effective_admin\([^,)]+\)/.test(sql));
   ok('betting.html 支持趣味竞猜（比分/加时/最高ACS）与连胜/毒奶榜',
     /place_prop_bet/.test(bt) && /cancel_prop_bet/.test(bt) && /settle_prop_bets/.test(bt) && /streak-boards/.test(bt));
 

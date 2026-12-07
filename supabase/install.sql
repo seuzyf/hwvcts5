@@ -3421,18 +3421,23 @@ security definer
 set search_path = public
 as $fn$
 declare
-    v_bet record;
-    v_fx  record;
-    v_bal integer;
+    v_bet      record;
+    v_fx       record;
+    v_bal      integer;
+    v_op_role  text;
+    v_op_until timestamptz;
+    v_is_admin boolean := false;
 begin
     if not public._check_session(p_user_id, p_session_token) then
         return jsonb_build_object('error', '登录会话已失效，请重新登录');
     end if;
+    select role, temp_admin_until into v_op_role, v_op_until from public.site_users where id = p_user_id;
+    v_is_admin := public._is_effective_admin(v_op_role, v_op_until);
     select * into v_bet from public.bet_props where id = p_bet_id for update;
     if not found then
         return jsonb_build_object('error', '注单不存在');
     end if;
-    if v_bet.user_id <> p_user_id and not public._is_effective_admin(p_user_id) then
+    if v_bet.user_id <> p_user_id and not v_is_admin then
         return jsonb_build_object('error', '只能撤销自己的注单');
     end if;
     if v_bet.status <> 'open' then
@@ -3442,7 +3447,7 @@ begin
     if to_regclass('public.' || v_bet.season || '_match_schedule') is not null then
         execute format('select match_date, score_a, score_b from public.%I where id = $1', v_bet.season || '_match_schedule')
           into v_fx using v_bet.match_id;
-        if not public._is_effective_admin(p_user_id) then
+        if not v_is_admin then
             if v_fx.match_date is not null and v_fx.match_date <= now() then
                 return jsonb_build_object('error', '比赛已开赛，不可撤注');
             end if;
@@ -3480,13 +3485,19 @@ declare
     v_season   text := lower(trim(coalesce(p_season, '')));
     v_type     text := lower(trim(coalesce(p_prop_type, '')));
     v_win      text := trim(coalesce(p_winning_pick, ''));
+    v_op_role  text;
+    v_op_until timestamptz;
     v_total    numeric := 0;
     v_win_sum  numeric := 0;
     v_cnt      integer := 0;
     v_pay      integer;
     r          record;
 begin
-    if not public._check_session(p_operator_id, p_session_token) or not public._is_effective_admin(p_operator_id) then
+    if not public._check_session(p_operator_id, p_session_token) then
+        return jsonb_build_object('error', '会话无效或已过期，请重新登录');
+    end if;
+    select role, temp_admin_until into v_op_role, v_op_until from public.site_users where id = p_operator_id;
+    if not public._is_effective_admin(v_op_role, v_op_until) then
         return jsonb_build_object('error', '仅管理员可结算趣味竞猜');
     end if;
     if v_type not in ('score', 'overtime', 'top_acs') or v_win = '' then
