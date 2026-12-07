@@ -42,6 +42,40 @@
             letter-spacing: 0.05em; color: var(--smoke);
         }
         .adm-ev-row .select { width: auto; min-width: 104px; height: 30px; padding: 0 8px; font-size: 13px; }
+        /* ── 人员异动审批 ── */
+        .adm-rcr-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+        .adm-rcr-pills { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+        .adm-rcr-pill {
+            height: 30px; padding: 0 12px; border-radius: 999px; font: inherit; font-size: 12.5px;
+            border: 1px solid var(--border); background: var(--obsidian); color: var(--ash); cursor: pointer;
+            transition: border-color var(--t-hover) var(--ease-out), color var(--t-hover) var(--ease-out), background var(--t-hover) var(--ease-out);
+        }
+        .adm-rcr-pill.active { background: var(--graphite); color: var(--pure-white); border-color: var(--coral-pulse); font-weight: 600; }
+        .adm-rcr-card {
+            padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px;
+            background: var(--obsidian); display: flex; flex-direction: column; gap: 8px;
+        }
+        .adm-rcr-card + .adm-rcr-card { margin-top: 10px; }
+        .adm-rcr-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        .adm-rcr-chip {
+            font-size: 11.5px; padding: 2px 8px; border-radius: 999px;
+            border: 1px solid var(--border); background: var(--graphite); color: var(--ash);
+        }
+        .adm-rcr-chip.ok { border-color: var(--success-green); color: var(--success-green); }
+        .adm-rcr-chip.no { border-color: var(--tone-danger); color: var(--tone-danger); }
+        .adm-rcr-chip.wait { border-color: var(--info-blue); color: var(--info-blue); }
+        .adm-rcr-warn {
+            font-size: 12px; padding: 5px 10px; border-radius: 8px;
+            background: var(--graphite); border: 1px solid var(--coral-pulse); color: var(--mist);
+        }
+        .adm-rcr-fallback {
+            margin-top: 14px; border: 1px solid var(--border); border-radius: 10px;
+            background: var(--obsidian); padding: 10px 14px;
+        }
+        .adm-rcr-fallback > summary { cursor: pointer; font-size: 13px; font-weight: 500; color: var(--mist); list-style: none; }
+        .adm-rcr-fallback > summary::-webkit-details-marker { display: none; }
+        .adm-rcr-fb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-top: 12px; }
+        .adm-rcr-fb-grid label { display: block; font-size: 11.5px; color: var(--smoke); margin-bottom: 4px; }
 
         /* 视图切换提示行 */
         .view-head {
@@ -221,6 +255,70 @@
                     <span class="smoke" style="font-size:13px;" id="my-reg-count"></span>
                 </div>
                 <div id="my-reg-list" style="margin-top:14px;"><div class="sk-loader" role="status" aria-live="polite"><div class="sk"></div><div class="sk"></div><span class="sr-only">正在加载待审批报名</span></div></div>
+            </div>
+            <div class="card mt-16" id="roster-req-card" hidden>
+                <div class="flex-between" style="flex-wrap:wrap;gap:10px;">
+                    <div>
+                        <span class="eyebrow">Roster</span>
+                        <h2 class="section-title" style="margin:8px 0 0;">人员异动审批</h2>
+                        <p class="muted" style="font-size:13px; margin:6px 0 0;">选手与双方队长确认后的离队 / 入队 / 换队 / 互换申请汇总于此，终审通过即原子同步花名册（不改动历史赛果）。</p>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <select id="rcr-adm-season" class="select" aria-label="选择异动审批赛季" style="min-width:110px;"></select>
+                        <button type="button" class="btn btn-ghost btn-sm" id="rcr-lock-btn" hidden>锁定自助换队</button>
+                        <span class="smoke" style="font-size:13px;" id="rcr-adm-count"></span>
+                    </div>
+                </div>
+                <div class="adm-rcr-bar">
+                    <div class="adm-rcr-pills" id="rcr-adm-tabs" role="tablist" aria-label="异动状态筛选">
+                        <button type="button" class="adm-rcr-pill active" data-rcr-tab="awaiting_admin" role="tab">待我终审</button>
+                        <button type="button" class="adm-rcr-pill" data-rcr-tab="awaiting_parties" role="tab">等待双方确认</button>
+                        <button type="button" class="adm-rcr-pill" data-rcr-tab="history" role="tab">历史记录</button>
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-sm" id="rcr-adm-refresh">刷新</button>
+                </div>
+                <div id="rcr-adm-list" style="margin-top:14px;"></div>
+                <details class="adm-rcr-fallback" id="rcr-direct-wrap" hidden>
+                    <summary>花名册应急直调（兜底 / 跨组调整 / 选手未绑账号） ▾</summary>
+                    <p class="smoke" style="font-size:12px;margin:8px 0 0;">绕过多方确认直接改写当前赛季花名册，仅限紧急情况或跨组调动使用；<b>必须填写原因</b>并永久写入审计日志。</p>
+                    <datalist id="rcr-fb-players"></datalist>
+                    <datalist id="rcr-fb-teams"></datalist>
+                    <div class="adm-rcr-fb-grid">
+                        <div>
+                            <label for="rcr-fb-player">选手花名册名（必填）</label>
+                            <input type="text" id="rcr-fb-player" class="input" list="rcr-fb-players" placeholder="输入或选择选手" style="margin:0;">
+                        </div>
+                        <div>
+                            <label for="rcr-fb-team">目标战队（留空 = 自由人）</label>
+                            <input type="text" id="rcr-fb-team" class="input" list="rcr-fb-teams" placeholder="留空表示离队/自由人" style="margin:0;">
+                        </div>
+                        <div>
+                            <label for="rcr-fb-group">组别（选填，留空不变）</label>
+                            <select id="rcr-fb-group" class="select" style="width:100%;">
+                                <option value="">保持原组别</option>
+                                <option value="传奇组">传奇组</option>
+                                <option value="中坚组">中坚组</option>
+                                <option value="挑战组">挑战组</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="rcr-fb-role">队内身份（选填，留空不变）</label>
+                            <select id="rcr-fb-role" class="select" style="width:100%;">
+                                <option value="">保持原身份</option>
+                                <option value="队员">队员</option>
+                                <option value="队长">队长</option>
+                                <option value="替补">替补</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:10px;">
+                        <div style="flex:1;min-width:220px;">
+                            <label for="rcr-fb-reason" style="display:block;font-size:11.5px;color:var(--smoke);margin-bottom:4px;">调整原因（必填，写入审计日志）</label>
+                            <input type="text" id="rcr-fb-reason" class="input" maxlength="200" placeholder="例如：原队员失联无法确认，经赛会裁定跨组补位" style="margin:0;">
+                        </div>
+                        <button type="button" class="btn btn-primary btn-sm" id="rcr-fb-submit">执行应急直调</button>
+                    </div>
+                </details>
             </div>
             <div class="grid-4 mt-16">
                 <a class="card card-hover" href="draft.html" style="text-decoration:none; display:block;">
@@ -566,6 +664,7 @@ document.addEventListener('DOMContentLoaded', () => {
             applyAdminScope();
             if (HWLayout.isAdminNow()) loadPermUsers();
             renderMyRegistrants();
+            initRosterRequests();
             initCodeCard();
             loadSeasonsAdmin();
             loadAudit();
@@ -1681,6 +1780,313 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
             });
         }).catch(function () { host.innerHTML = '<div class="empty-state">兑换记录加载失败。</div>'; });
+    }
+
+    /* ══════════ 人员异动审批队列 + 转会窗锁 + 应急直调 ══════════ */
+    var rcrAdmTab = 'awaiting_admin';
+    var rcrAdmSeason = 's6';
+    var rcrAdmLocked = false;
+    var rcrAdmWired = false;
+    var RCR_TYPE_ZH = { leave: '离队', join: '入队', transfer: '换队', swap: '互换' };
+    var RCR_ST_BADGE = {
+        awaiting_parties: '<span class="badge badge-blue">等待双方确认</span>',
+        awaiting_admin: '<span class="badge badge-coral">待终审</span>',
+        approved: '<span class="badge badge-green">已生效</span>',
+        rejected: '<span class="badge badge-quiet">已驳回/拒绝</span>',
+        cancelled: '<span class="badge badge-quiet">已撤回</span>',
+        expired: '<span class="badge badge-quiet">已超时</span>'
+    };
+
+    function initRosterRequests() {
+        var card = document.getElementById('roster-req-card');
+        if (!card) return;
+        var me = HWAuth.getSession();
+        if (!me) { card.hidden = true; return; }
+        card.hidden = false;
+        var isAdmin = HWLayout.isAdminNow();
+        var lockBtn = document.getElementById('rcr-lock-btn');
+        var fbWrap = document.getElementById('rcr-direct-wrap');
+        if (lockBtn) lockBtn.hidden = !isAdmin;
+        if (fbWrap) fbWrap.hidden = !isAdmin;
+
+        var sel = document.getElementById('rcr-adm-season');
+        if (!rcrAdmWired) {
+            rcrAdmWired = true;
+            var tabs = document.getElementById('rcr-adm-tabs');
+            if (tabs) tabs.addEventListener('click', function (e) {
+                var b = e.target.closest('button[data-rcr-tab]');
+                if (!b) return;
+                rcrAdmTab = b.dataset.rcrTab;
+                tabs.querySelectorAll('button').forEach(function (x) { x.classList.toggle('active', x === b); });
+                loadRosterRequests();
+            });
+            if (sel) sel.addEventListener('change', function () {
+                rcrAdmSeason = HWLayout.validSeasonKey(sel.value);
+                loadRosterRequests();
+            });
+            var ref = document.getElementById('rcr-adm-refresh');
+            if (ref) ref.addEventListener('click', loadRosterRequests);
+            if (lockBtn) lockBtn.addEventListener('click', function () {
+                var cur = HWAuth.getSession();
+                if (!cur) return;
+                var nextLock = !rcrAdmLocked;
+                HWLayout.confirmDialog({
+                    title: nextLock ? '锁定自助换队窗口' : '开放自助换队窗口',
+                    message: nextLock
+                        ? '锁定后，' + rcrAdmSeason.toUpperCase() + ' 赛季普通选手与队长将无法在战队页发起新的人事异动申请（管理员仍可执行终审与应急直调）。'
+                        : '开放后，' + rcrAdmSeason.toUpperCase() + ' 赛季选手与队长可恢复在战队页自助发起同组别异动申请。',
+                    okText: nextLock ? '确认锁定' : '确认开放',
+                    danger: nextLock
+                }).then(function (ok) {
+                    if (!ok) return;
+                    sb2().rpc('set_season_transfer_lock', {
+                        p_operator_id: cur.id,
+                        p_season: rcrAdmSeason,
+                        p_locked: nextLock,
+                        p_session_token: HWAuth.getSessionToken()
+                    }).then(function (r) {
+                        if (r.error || (r.data && r.data.error)) {
+                            HWLayout.toast('操作失败：' + ((r.data && r.data.error) || r.error.message), 'err');
+                            return;
+                        }
+                        HWLayout.toast(nextLock ? '已锁定本赛季自助换队' : '已开放本赛季自助换队');
+                        loadRosterRequests();
+                    });
+                });
+            });
+            var fbBtn = document.getElementById('rcr-fb-submit');
+            if (fbBtn) fbBtn.addEventListener('click', function () {
+                var cur = HWAuth.getSession();
+                if (!cur) return;
+                var pName = (document.getElementById('rcr-fb-player').value || '').trim();
+                var nTeam = (document.getElementById('rcr-fb-team').value || '').trim();
+                var nGroup = document.getElementById('rcr-fb-group').value || null;
+                var nRole = document.getElementById('rcr-fb-role').value || null;
+                var reason = (document.getElementById('rcr-fb-reason').value || '').trim();
+                if (!pName) { HWLayout.toast('请填写选手花名册名', 'err'); return; }
+                if (!reason) { HWLayout.toast('应急直调必须填写调整原因', 'err'); return; }
+                HWLayout.confirmDialog({
+                    title: '确认执行应急直调',
+                    message: '将 ' + rcrAdmSeason.toUpperCase() + ' 赛季「' + pName + '」调整至 ' + (nTeam ? '「' + nTeam + '」' : '自由人（无战队）') +
+                        (nGroup ? ' / ' + nGroup : '') + (nRole ? ' / ' + nRole : '') + '。原因：' + reason,
+                    okText: '确认直调',
+                    danger: true
+                }).then(function (ok) {
+                    if (!ok) return;
+                    fbBtn.disabled = true;
+                    sb2().rpc('admin_direct_roster_update', {
+                        p_operator_id: cur.id,
+                        p_season: rcrAdmSeason,
+                        p_player_gid: pName,
+                        p_new_team: nTeam,
+                        p_new_group: nGroup,
+                        p_new_role: nRole,
+                        p_reason: reason,
+                        p_session_token: HWAuth.getSessionToken()
+                    }).then(function (r) {
+                        if (r.error || (r.data && r.data.error)) {
+                            HWLayout.toast('直调失败：' + ((r.data && r.data.error) || r.error.message), 'err');
+                            return;
+                        }
+                        HWLayout.toast('花名册应急直调已生效并写入审计日志');
+                        document.getElementById('rcr-fb-player').value = '';
+                        document.getElementById('rcr-fb-team').value = '';
+                        document.getElementById('rcr-fb-reason').value = '';
+                        loadRosterRequests();
+                        if (typeof loadAudit === 'function') loadAudit();
+                    }).then(function () { fbBtn.disabled = false; });
+                });
+            });
+        }
+
+        HWLayout.getSeasons().then(function (list) {
+            var rows = (list && list.length) ? list.slice().reverse() : [{ season_key: 's6', name: '第六赛季' }];
+            if (sel) {
+                var exists = rows.some(function (x) { return String(x.season_key).toLowerCase() === rcrAdmSeason; });
+                if (!exists) rcrAdmSeason = HWLayout.validSeasonKey(rows[0].season_key);
+                sel.innerHTML = rows.map(function (x) {
+                    var sk = HWLayout.validSeasonKey(x.season_key);
+                    return '<option value="' + esc(sk) + '"' + (sk === rcrAdmSeason ? ' selected' : '') + '>' + esc(x.name || sk.toUpperCase()) + '</option>';
+                }).join('');
+            }
+            loadRosterRequests();
+        });
+    }
+
+    function loadRosterRequests() {
+        var host = document.getElementById('rcr-adm-list');
+        var cntEl = document.getElementById('rcr-adm-count');
+        var lockBtn = document.getElementById('rcr-lock-btn');
+        if (!host) return;
+        var me = HWAuth.getSession();
+        var isAdmin = HWLayout.isAdminNow();
+        var client = sb2();
+        var pT = HWLayout.seasonTable(rcrAdmSeason, 'player_ids');
+        host.innerHTML = HWLayout.loader({ label: '正在加载人员异动申请' });
+
+        Promise.all([
+            client.from('roster_change_requests').select('*').eq('season', rcrAdmSeason).order('created_at', { ascending: false }).limit(120),
+            client.from('seasons').select('season_key, status, transfer_locked').eq('season_key', rcrAdmSeason).maybeSingle().then(function (r) { return r; }, function () { return { data: null }; }),
+            client.from(pT).select('name, team, "group"').then(function (r) { return (r && !r.error && r.data) || []; }, function () { return []; }),
+            isAdmin ? Promise.resolve(null) : client.from('events').select('id').eq('organizer_id', me ? me.id : -1).then(function (r) { return (r && r.data || []).map(function (x) { return x.id; }); }, function () { return []; })
+        ]).then(function (rs) {
+            if (rs[0] && rs[0].error) {
+                if (cntEl) cntEl.textContent = '';
+                host.innerHTML = '<div class="empty-state">尚未检测到 <code>roster_change_requests</code> 表，请先在 Supabase SQL Editor 执行 install.sql §5.11 升级脚本。</div>';
+                return;
+            }
+            var sRow = rs[1] && !rs[1].error ? rs[1].data : null;
+            rcrAdmLocked = !!(sRow && sRow.transfer_locked);
+            if (lockBtn && isAdmin) {
+                lockBtn.textContent = rcrAdmLocked ? '🔓 开放自助换队（当前已锁）' : '🔒 锁定自助换队';
+            }
+            var roster = rs[2] || [];
+            var teamCounts = {};
+            var teamSet = {};
+            roster.forEach(function (p) {
+                if (p.team) { teamCounts[p.team] = (teamCounts[p.team] || 0) + 1; teamSet[p.team] = 1; }
+            });
+            var dlP = document.getElementById('rcr-fb-players');
+            var dlT = document.getElementById('rcr-fb-teams');
+            if (dlP) dlP.innerHTML = roster.map(function (p) { return '<option value="' + esc(p.name) + '" label="' + esc((p.team || '自由人') + (p.group ? ' · ' + p.group : '')) + '"></option>'; }).join('');
+            if (dlT) dlT.innerHTML = Object.keys(teamSet).sort().map(function (t) { return '<option value="' + esc(t) + '"></option>'; }).join('');
+
+            var myEvIds = rs[3];
+            var all = ((rs[0] && rs[0].data) || []).filter(function (x) {
+                if (isAdmin) return true;
+                return x.event_id != null && Array.isArray(myEvIds) && myEvIds.indexOf(x.event_id) >= 0;
+            });
+            var now = Date.now();
+            var awaitingAdmin = all.filter(function (x) { return x.status === 'awaiting_admin' && (!x.expires_at || new Date(x.expires_at).getTime() > now); });
+            var awaitingParties = all.filter(function (x) { return x.status === 'awaiting_parties' && (!x.expires_at || new Date(x.expires_at).getTime() > now); });
+            var history = all.filter(function (x) { return awaitingAdmin.indexOf(x) < 0 && awaitingParties.indexOf(x) < 0; });
+
+            var tabs = document.getElementById('rcr-adm-tabs');
+            if (tabs) {
+                var bA = tabs.querySelector('[data-rcr-tab="awaiting_admin"]');
+                var bP = tabs.querySelector('[data-rcr-tab="awaiting_parties"]');
+                var bH = tabs.querySelector('[data-rcr-tab="history"]');
+                if (bA) bA.textContent = '待我终审 (' + awaitingAdmin.length + ')';
+                if (bP) bP.textContent = '等待双方确认 (' + awaitingParties.length + ')';
+                if (bH) bH.textContent = '历史记录 (' + history.length + ')';
+            }
+            if (cntEl) {
+                cntEl.innerHTML = awaitingAdmin.length
+                    ? '<span class="badge badge-coral">' + awaitingAdmin.length + ' 条待终审</span>'
+                    : '<span class="badge badge-green">无待终审</span>';
+            }
+
+            var list = rcrAdmTab === 'awaiting_admin' ? awaitingAdmin : (rcrAdmTab === 'awaiting_parties' ? awaitingParties : history.slice(0, 40));
+            if (!list.length) {
+                var emptyMsg = rcrAdmTab === 'awaiting_admin'
+                    ? '当前没有等待终审的异动申请。'
+                    : (rcrAdmTab === 'awaiting_parties' ? '当前没有等待多方确认中的申请。' : '本赛季暂无历史异动记录。');
+                host.innerHTML = '<div class="empty-state">' + emptyMsg + '</div>';
+                return;
+            }
+            var tLink = function (t) {
+                if (!t) return '自由人';
+                return '<a href="team.html?season=' + encodeURIComponent(rcrAdmSeason) + '&name=' + encodeURIComponent(t) + '" style="color:var(--info-blue);">' + esc(t) + '</a>';
+            };
+            var slotOrder = ['player_a', 'from_captain', 'to_captain', 'player_b'];
+            host.innerHTML = list.map(function (r) {
+                var titleHtml = r.change_type === 'leave'
+                    ? '<b>' + esc(r.player_a_gid) + '</b> 离开 ' + tLink(r.from_team)
+                    : r.change_type === 'join'
+                        ? '<b>' + esc(r.player_a_gid) + '</b> 加入 ' + tLink(r.to_team)
+                        : r.change_type === 'swap'
+                            ? '<b>' + esc(r.player_a_gid) + '</b>（' + tLink(r.from_team) + '）↔ <b>' + esc(r.player_b_gid) + '</b>（' + tLink(r.to_team) + '）'
+                            : '<b>' + esc(r.player_a_gid) + '</b>：' + tLink(r.from_team) + ' → ' + tLink(r.to_team);
+                var ap = (r.approvals && typeof r.approvals === 'object') ? r.approvals : {};
+                var chips = slotOrder.map(function (k) {
+                    var s = ap[k]; if (!s || !s.required) return '';
+                    var cls = s.status === 'approved' ? 'ok' : s.status === 'rejected' ? 'no' : 'wait';
+                    var mk = s.status === 'approved' ? '✓' : s.status === 'rejected' ? '✕' : '⏳';
+                    return '<span class="adm-rcr-chip ' + cls + '">' + mk + ' ' + esc(s.label || k) + '</span>';
+                }).join('');
+                var dispSt = ((r.status === 'awaiting_admin' || r.status === 'awaiting_parties') && r.expires_at && new Date(r.expires_at).getTime() <= now) ? 'expired' : r.status;
+                var warnHtml = '';
+                if ((r.status === 'awaiting_admin' || r.status === 'awaiting_parties') && (r.change_type === 'leave' || r.change_type === 'transfer') && r.from_team && (teamCounts[r.from_team] || 0) <= 5) {
+                    warnHtml = '<div class="adm-rcr-warn">⚠ 软提醒：通过后「' + esc(r.from_team) + '」人数将变为 ' + Math.max(0, (teamCounts[r.from_team] || 0) - 1) + ' 人（不足 5 人）。</div>';
+                }
+                var dt = String(r.decided_at || r.created_at || '').slice(0, 16).replace('T', ' ');
+                var actHtml = '';
+                if (rcrAdmTab === 'awaiting_admin') {
+                    actHtml = '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;">' +
+                        '<input type="text" class="input" data-rcr-note="' + r.id + '" aria-label="终审备注 #' + r.id + '" placeholder="备注（驳回建议填写，选填）" style="flex:1;min-width:160px;height:30px;margin:0;font-size:12.5px;">' +
+                        '<button type="button" class="btn btn-primary btn-sm" data-rcr-adm-ok="' + r.id + '">终审通过</button>' +
+                        '<button type="button" class="btn btn-ghost btn-sm" data-rcr-adm-no="' + r.id + '">驳回</button></div>';
+                } else if (rcrAdmTab === 'awaiting_parties' && isAdmin) {
+                    actHtml = '<div style="display:flex;justify-content:flex-end;">' +
+                        '<button type="button" class="btn btn-ghost btn-sm" data-rcr-adm-cancel="' + r.id + '">强制撤回</button></div>';
+                }
+                return '<div class="adm-rcr-card">' +
+                    '<div class="flex-between" style="flex-wrap:wrap;gap:8px;">' +
+                        '<span style="font-size:14px;color:var(--pure-white);display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                            '<span class="badge badge-quiet">' + esc(RCR_TYPE_ZH[r.change_type] || r.change_type) + '</span>' + titleHtml +
+                        '</span>' +
+                        (RCR_ST_BADGE[dispSt] || '') +
+                    '</div>' +
+                    (chips ? '<div class="adm-rcr-chips">' + chips + '</div>' : '') +
+                    warnHtml +
+                    (r.reason ? '<div class="smoke" style="font-size:12px;">申请说明：' + esc(r.reason) + '</div>' : '') +
+                    '<div class="smoke" style="font-size:11.5px;">#' + r.id + ' · ' + esc(r.group || '未分组') + ' · 发起人：' + esc(r.requester_name || '—') + ' · ' + esc(dt) +
+                        (r.admin_note ? ' · 审批备注：' + esc(r.admin_note) : '') + '</div>' +
+                    actHtml +
+                '</div>';
+            }).join('');
+
+            host.querySelectorAll('[data-rcr-adm-ok],[data-rcr-adm-no]').forEach(function (b) {
+                b.addEventListener('click', function () {
+                    var approve = b.hasAttribute('data-rcr-adm-ok');
+                    var id = Number(approve ? b.dataset.rcrAdmOk : b.dataset.rcrAdmNo);
+                    var nEl = host.querySelector('[data-rcr-note="' + id + '"]');
+                    var note = nEl ? (nEl.value || '').trim() : '';
+                    var cur = HWAuth.getSession();
+                    if (!cur) return;
+                    b.disabled = true;
+                    sb2().rpc('decide_roster_change', {
+                        p_actor_id: cur.id,
+                        p_request_id: id,
+                        p_decision: approve ? 'approve' : 'reject',
+                        p_note: note,
+                        p_session_token: HWAuth.getSessionToken()
+                    }).then(function (r) {
+                        if (r.error || (r.data && r.data.error)) {
+                            HWLayout.toast('操作失败：' + ((r.data && r.data.error) || r.error.message), 'err');
+                            b.disabled = false;
+                            return;
+                        }
+                        var warns = (r.data && Array.isArray(r.data.warnings) && r.data.warnings.length) ? ('（提醒：' + r.data.warnings.join('；') + '）') : '';
+                        HWLayout.toast(approve ? ('已终审通过，花名册已原子更新' + warns) : '已驳回该申请并通知相关方');
+                        loadRosterRequests();
+                        if (typeof loadAudit === 'function') loadAudit();
+                    });
+                });
+            });
+            host.querySelectorAll('[data-rcr-adm-cancel]').forEach(function (b) {
+                b.addEventListener('click', function () {
+                    var id = Number(b.dataset.rcrAdmCancel);
+                    var cur = HWAuth.getSession();
+                    if (!cur) return;
+                    HWLayout.confirmDialog({ title: '强制撤回申请 #' + id, message: '确定强制撤回这条尚未完成确认的申请吗？', okText: '确认撤回', danger: true })
+                        .then(function (ok) {
+                            if (!ok) return;
+                            sb2().rpc('cancel_roster_change', {
+                                p_actor_id: cur.id, p_request_id: id, p_session_token: HWAuth.getSessionToken()
+                            }).then(function (r) {
+                                if (r.error || (r.data && r.data.error)) {
+                                    HWLayout.toast('撤回失败：' + ((r.data && r.data.error) || r.error.message), 'err');
+                                    return;
+                                }
+                                HWLayout.toast('已撤回申请 #' + id);
+                                loadRosterRequests();
+                                if (typeof loadAudit === 'function') loadAudit();
+                            });
+                        });
+                });
+            });
+        }).catch(function () { host.innerHTML = '<div class="empty-state">加载人员异动申请失败。</div>'; });
     }
 
 

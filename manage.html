@@ -267,6 +267,73 @@
         .board-list { grid-template-columns: 1fr; }
         .mgr-toolbar { position: static; }
     }
+    /* ── 界面瘦身：图签切换 / 折叠元信息 / 更多下拉 ── */
+    .ed-top-bar {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+        padding: 10px 0 8px; border-bottom: 1px solid var(--border); margin-bottom: 10px;
+    }
+    .ed-match-title { font-size: 16px; font-weight: 600; color: var(--pure-white); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .ed-meta-fold { margin-bottom: 10px; }
+    .ed-meta-fold > summary {
+        list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;
+        font-size: 12px; color: var(--smoke); padding: 4px 10px; border-radius: 8px;
+        border: 1px solid var(--border); background: var(--obsidian);
+        transition: color var(--t-hover) var(--ease-out), border-color var(--t-hover) var(--ease-out);
+    }
+    .ed-meta-fold > summary::-webkit-details-marker { display: none; }
+    .ed-meta-fold > summary:hover { color: var(--pure-white); border-color: var(--coral-pulse); }
+    .ed-meta-grid {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px;
+        margin-top: 8px; padding: 10px 12px; border-radius: 10px;
+        background: var(--obsidian); border: 1px solid var(--border);
+    }
+    .ed-meta-grid label { display: block; font-size: 11px; color: var(--smoke); margin-bottom: 4px; }
+    .map-tabs-bar {
+        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+        margin: 8px 0 10px;
+    }
+    .map-tab-btn {
+        display: inline-flex; align-items: center; gap: 6px;
+        height: 32px; padding: 0 12px; border-radius: 8px; font: inherit; font-size: 12.5px;
+        border: 1px solid var(--border); background: var(--obsidian); color: var(--ash); cursor: pointer;
+        transition: border-color var(--t-hover) var(--ease-out), background var(--t-hover) var(--ease-out), color var(--t-hover) var(--ease-out);
+    }
+    .map-tab-btn:hover { color: var(--pure-white); border-color: var(--coral-pulse); }
+    .map-tab-btn.active {
+        background: var(--graphite); color: var(--pure-white); font-weight: 600;
+        border-color: var(--coral-pulse);
+    }
+    .map-tab-btn .mt-sc { font-family: var(--font-mono); font-size: 11px; color: var(--smoke); }
+    .map-tab-btn.active .mt-sc { color: var(--coral-pulse); }
+    .map-more { position: relative; display: inline-block; }
+    .map-more > summary {
+        list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+        height: 30px; padding: 0 10px; border-radius: 8px; font-size: 12px; color: var(--ash);
+        border: 1px solid var(--border); background: transparent; user-select: none;
+        transition: border-color var(--t-hover) var(--ease-out), color var(--t-hover) var(--ease-out);
+    }
+    .map-more > summary::-webkit-details-marker { display: none; }
+    .map-more > summary:hover, .map-more[open] > summary { color: var(--pure-white); border-color: var(--coral-pulse); }
+    .map-more-menu {
+        position: absolute; right: 0; top: calc(100% + 4px); z-index: 30;
+        min-width: 148px; padding: 6px; border-radius: 10px;
+        background: var(--graphite); border: 1px solid var(--border);
+        display: flex; flex-direction: column; gap: 3px;
+        box-shadow: 0 12px 28px rgba(0, 0, 0, .42);
+    }
+    .map-more-menu button {
+        width: 100%; justify-content: flex-start; text-align: left;
+        height: 30px; padding: 0 10px; font-size: 12.5px; border: none; border-radius: 6px;
+        background: transparent; color: var(--mist); cursor: pointer; font-family: inherit;
+        transition: background var(--t-hover) var(--ease-out), color var(--t-hover) var(--ease-out);
+    }
+    .map-more-menu button:hover { background: var(--ink); color: var(--pure-white); }
+    .map-more-menu button[data-del-map]:hover { color: var(--tone-danger); }
+    .mgr-roster-strip {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+        padding: 9px 14px; border-radius: 10px; margin: 0 0 12px;
+        background: var(--obsidian); border: 1px solid var(--border); font-size: 12.5px; color: var(--smoke);
+    }
 </style>
 </head>
 <body data-page="manage">
@@ -277,10 +344,16 @@
 
     <main class="page">
         <div class="container">
-            <div class="page-header">
-                <span class="eyebrow">Console</span>
-                <h1 class="page-title">赛事数据台</h1>
-                <div class="page-sub" id="mgr-event-title"></div>
+            <div class="page-header flex-between" style="flex-wrap:wrap;gap:12px;">
+                <div>
+                    <span class="eyebrow">Results Console</span>
+                    <h1 class="page-title">赛果录入</h1>
+                    <div class="page-sub" id="mgr-event-title"></div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <a class="btn btn-ghost btn-sm" id="mgr-veto-link" href="veto.html">在线地图 BP</a>
+                    <a class="btn btn-ghost btn-sm" id="mgr-transfer-link" href="players.html" title="在对应战队页发起离队 / 换队 / 互换申请">换队 / 离队申请 →</a>
+                </div>
             </div>
             <div id="event-bar" hidden></div>
 
@@ -294,13 +367,16 @@
                         <button data-group="中坚组">中坚组</button>
                         <button data-group="挑战组">挑战组</button>
                     </div>
-                    <div class="seg" id="tab-filters">
-                        <button data-tab="result-tab" class="active">结果录入</button>
-                        <button data-tab="ids-tab">成员维护</button>
-                        <button data-tab="tools-tab">导入 / 工具</button>
+                    <div class="seg" id="tab-filters" hidden>
+                        <button data-tab="result-tab" class="active">赛果录入</button>
+                        <button data-tab="tools-tab">导入 / 队伍工具</button>
+                        <button data-tab="ids-tab" hidden>成员维护</button>
                     </div>
                     <span class="mgr-count" id="mgr-count" hidden></span>
                     <span class="mgr-note" id="mgr-note"></span>
+                </div>
+                <div class="mgr-roster-strip">
+                    <span>提示：本页专注赛果录入。人员<b>离队 / 入队 / 换队 / 互换</b>已改为多方确认审批，请前往对应<b>战队页</b>发起；管理员终审与应急直调请前往 <a href="admin.html" style="color:var(--info-blue);">管理后台</a>。</span>
                 </div>
 
                 <!-- ══════════ 结果录入 ══════════ -->
@@ -953,39 +1029,41 @@
 
     function editorHtml(fx) {
         var st = resultState(fx, mapsByFixture[fx.id] || []);
+        var metaSummary = (editorState.stage || '小组赛') +
+            ' · ' + (editorState.date ? editorState.date.replace('T', ' ') : '时间待定') +
+            (editorState.link ? ' · 已填回放' : '');
         return '' +
         rosterDatalistHtml_(fx, 'a') +
         rosterDatalistHtml_(fx, 'b') +
-        '<div class="ev-head-row">' +
-        '  <div class="field" style="flex:1; min-width:200px;">' +
-        '    <label>对阵</label>' +
-        '    <div style="font-size:15px; font-weight:600; color:var(--pure-white); height:36px; display:flex; align-items:center; gap:8px;">' +
+        '<div class="ed-top-bar">' +
+        '  <div class="ed-match-title">' +
              esc(fx.team_a) + '<span class="vs" style="color:var(--smoke); font-weight:400;">vs</span>' + esc(fx.team_b) +
-             '<span style="margin-left:6px;">' + rsBadge(st) + '</span>' +
-             '<a class="btn btn-ghost btn-sm" style="height:26px;padding:0 9px;font-size:11.5px;margin-left:4px;" href="veto.html?season=' + encodeURIComponent(currentSeason) + '&fixture=' + encodeURIComponent(fx.id) + '" title="打开在线地图 BP 房间">地图 BP</a>' +
-             '<span class="hint" style="font-weight:400;">队名锁定 · 来自赛程</span>' +
-        '    </div>' +
+             rsBadge(st) +
         '  </div>' +
-        '  <div class="field"><label>阶段</label>' +
-        '    <select class="select" data-k="stage" style="min-width:110px;">' +
-             STAGES.map(function (s) { return '<option value="' + s + '"' + (s === editorState.stage ? ' selected' : '') + '>' + s + '</option>'; }).join('') +
-        '    </select></div>' +
-        '  <div class="field"><label>开赛时间（北京时间）</label>' +
-        '    <input class="input" type="datetime-local" data-k="date" value="' + esc(editorState.date) + '" style="min-width:180px;"></div>' +
-        '  <div class="field" style="flex:1; min-width:150px;"><label>回放链接</label>' +
-        '    <input class="input" type="text" data-k="link" value="' + esc(editorState.link) + '" placeholder="https://...（可留空）"></div>' +
+        '  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+        '    <a class="btn btn-ghost btn-sm" href="veto.html?season=' + encodeURIComponent(currentSeason) + '&fixture=' + encodeURIComponent(fx.id) + '" title="打开在线地图 BP 房间">地图 BP</a>' +
+        '    <span class="hint" style="font-size:11.5px;">快捷键：↑↓ 竖跳 · Ctrl+V 贴表格/截图 · Ctrl+S 保存</span>' +
+        '  </div>' +
         '</div>' +
-        '<div class="mgr-kbd-tip">' +
-        '  <span>快捷录入：<kbd>↑</kbd><kbd>↓</kbd> 竖向逐列填</span>' +
-        '  <span><kbd>Enter</kbd> 下一格</span>' +
-        '  <span><kbd>Ctrl+V</kbd> 直接贴截图对照 / 贴 Excel 表格或 <code>245/20/14/5/3</code></span>' +
-        '  <span><kbd>Ctrl+S</kbd> 保存</span>' +
-        '</div>' +
+        '<details class="ed-meta-fold">' +
+        '  <summary><span>比赛信息：' + esc(metaSummary) + '</span><span style="color:var(--info-blue);">编辑 ▾</span></summary>' +
+        '  <div class="ed-meta-grid">' +
+        '    <div><label>阶段</label>' +
+        '      <select class="select" data-k="stage" aria-label="比赛阶段" style="width:100%;">' +
+               STAGES.map(function (s) { return '<option value="' + s + '"' + (s === editorState.stage ? ' selected' : '') + '>' + s + '</option>'; }).join('') +
+        '      </select></div>' +
+        '    <div><label>开赛时间（北京时间）</label>' +
+        '      <input class="input" type="datetime-local" data-k="date" aria-label="开赛时间" value="' + esc(editorState.date) + '" style="width:100%;"></div>' +
+        '    <div><label>回放链接</label>' +
+        '      <input class="input" type="text" data-k="link" aria-label="回放链接" value="' + esc(editorState.link) + '" placeholder="https://...（可留空）" style="width:100%;"></div>' +
+        '  </div>' +
+        '</details>' +
         '<div class="draft-banner" data-draft-banner hidden>' +
         '  <span>发现上次没提交的内容，已自动恢复。</span>' +
         '  <button class="btn btn-ghost btn-sm" type="button" data-draft-discard>丢弃恢复</button>' +
         '  <button class="btn btn-ghost btn-sm" type="button" data-draft-forget>不再提示</button>' +
         '</div>' +
+        '<div class="map-tabs-bar" data-map-tabs></div>' +
         '<div data-maps></div>' +
         '<div class="series-bar">' +
         '  <span class="big" data-series>– : –</span>' +
@@ -1000,13 +1078,40 @@
         '</div>';
     }
 
+    function renderMapTabs_() {
+        var tabBar = document.querySelector('[data-map-tabs]');
+        if (!tabBar || !editorState) return;
+        var maps = editorState.maps || [];
+        if (editorState.activeMapIdx == null || editorState.activeMapIdx >= maps.length) {
+            editorState.activeMapIdx = Math.max(0, maps.length - 1);
+        }
+        var showAll = !!editorState.showAllMaps;
+        if (maps.length <= 1) { tabBar.innerHTML = ''; tabBar.hidden = true; return; }
+        tabBar.hidden = false;
+        tabBar.innerHTML = maps.map(function (m, i) {
+            var active = !showAll && i === editorState.activeMapIdx;
+            var sc = (m.a !== '' || m.b !== '') ? (' ' + (m.a === '' ? '–' : m.a) + ':' + (m.b === '' ? '–' : m.b)) : '';
+            var lbl = '图 ' + (i + 1) + (m.map ? ' · ' + m.map : '');
+            return '<button type="button" class="map-tab-btn' + (active ? ' active' : '') + '" data-switch-map="' + i + '">' +
+                '<span>' + esc(lbl) + '</span>' + (sc ? '<span class="mt-sc">' + esc(sc) + '</span>' : '') + '</button>';
+        }).join('') +
+        '<button type="button" class="map-tab-btn' + (showAll ? ' active' : '') + '" data-toggle-all-maps style="margin-left:auto;">' +
+        (showAll ? '单图专注' : '展开全部 (' + maps.length + ')') + '</button>';
+    }
+
     function renderMaps() {
         var box = document.querySelector('[data-maps]');
         if (!box || !editorState) return;
-        box.innerHTML = editorState.maps.map(function (m, i) {
-            /* 常驻节点：先填比分后选地图也不会「什么都没出现」 */
+        var maps = editorState.maps || [];
+        if (editorState.activeMapIdx == null || editorState.activeMapIdx >= maps.length) {
+            editorState.activeMapIdx = Math.max(0, maps.length - 1);
+        }
+        var showAll = !!editorState.showAllMaps || maps.length <= 1;
+        renderMapTabs_();
+        box.innerHTML = maps.map(function (m, i) {
             var winTxt = '<span class="map-win"' + (m.a === '' || m.b === '' ? ' hidden' : '') + '>' + esc(mapWinText(m)) + '</span>';
-            return '<section class="map-card" data-map="' + i + '">' +
+            var isHidden = !showAll && i !== editorState.activeMapIdx;
+            return '<section class="map-card" data-map="' + i + '"' + (isHidden ? ' hidden' : '') + '>' +
               '<div class="map-head">' +
               '  <span class="map-idx">图 ' + (i + 1) + '</span>' +
               '  <select class="select" data-k="map" aria-label="图 ' + (i + 1) + ' 地图" style="min-width:136px;">' +
@@ -1025,12 +1130,17 @@
               '  <span class="spacer"></span>' +
               '  <span class="map-tools">' +
               '    <button class="btn btn-ghost btn-sm" type="button" data-paste-map title="从 Excel / 文本一键粘贴 10 人数据">粘贴速填</button>' +
-              '    <button class="btn btn-ghost btn-sm" type="button" data-ref-pick title="加载本地截图放上方对照（不上传，也支持 Ctrl+V 直接粘贴）">对照截图</button>' +
-              '    <button class="btn btn-ghost btn-sm" type="button" data-toggle-ext title="展开/收起半场攻防比分与 FD/ADR/KAST/HS% 扩展指标">' + (m.showExt ? '收起扩展' : '半场/扩展') + '</button>' +
               '    <input type="file" accept="image/*" data-ref-file aria-label="选择对照截图" hidden>' +
-              (i > 0 ? '    <button class="btn btn-ghost btn-sm" type="button" data-copy-agents title="沿用上一图的英雄选择">同上局英雄</button>' : '') +
-              '    <button class="btn btn-ghost btn-sm" type="button" data-clear-map title="保留名单，仅清空英雄与数字">清空数据</button>' +
-              '    <button class="btn btn-ghost btn-sm" type="button" data-del-map title="删除这一图">删除本图</button>' +
+              '    <details class="map-more">' +
+              '      <summary aria-label="更多本图操作">⋯ 更多</summary>' +
+              '      <div class="map-more-menu">' +
+              '        <button type="button" data-ref-pick>对照截图（本地）</button>' +
+              '        <button type="button" data-toggle-ext>' + (m.showExt ? '收起半场/扩展列' : '展开半场/扩展列') + '</button>' +
+              (i > 0 ? '        <button type="button" data-copy-agents>沿用上局英雄</button>' : '') +
+              '        <button type="button" data-clear-map>清空比分与数据</button>' +
+              '        <button type="button" data-del-map>删除本图</button>' +
+              '      </div>' +
+              '    </details>' +
               '  </span>' +
               '</div>' +
               (m.showExt ?
@@ -1714,6 +1824,8 @@
                     renderRefSlot_(card, idx);
                     return;
                 }
+                var moreBox = e.target.closest('.map-more');
+                if (moreBox && e.target.closest('.map-more-menu button')) moreBox.removeAttribute('open');
                 if (e.target.closest('[data-paste-map]')) { openPasteMapModal_(idx); return; }
                 if (e.target.closest('[data-toggle-ext]')) {
                     m.showExt = !m.showExt;
@@ -1804,6 +1916,7 @@
 
     function updateSeries() {
         if (!editorState) return;
+        renderMapTabs_();
         var s = seriesScore();
         var big = document.querySelector('[data-series]');
         var note = document.querySelector('[data-series-note]');
@@ -1892,12 +2005,26 @@
         bodyEl.addEventListener('click', function (e) {
             if (!editorState) return;
             var curFx = editorState.fixture;
-            var t = e.target.closest('[data-close],[data-save],[data-add-map],[data-draft-discard],[data-draft-forget]');
+            var t = e.target.closest('[data-close],[data-save],[data-add-map],[data-switch-map],[data-toggle-all-maps],[data-draft-discard],[data-draft-forget]');
             if (!t) return;
+            if (t.hasAttribute('data-switch-map')) {
+                editorState.showAllMaps = false;
+                editorState.activeMapIdx = parseInt(t.dataset.switchMap, 10) || 0;
+                bodyEl.querySelectorAll('.map-card').forEach(function (c, ci) { c.hidden = (ci !== editorState.activeMapIdx); });
+                renderMapTabs_();
+                return;
+            }
+            if (t.hasAttribute('data-toggle-all-maps')) {
+                editorState.showAllMaps = !editorState.showAllMaps;
+                bodyEl.querySelectorAll('.map-card').forEach(function (c, ci) { c.hidden = (!editorState.showAllMaps && ci !== editorState.activeMapIdx); });
+                renderMapTabs_();
+                return;
+            }
             if (t.hasAttribute('data-close')) { collapse(); renderResultBody(); }
             if (t.hasAttribute('data-add-map')) {
                 var prev = editorState.maps.length ? editorState.maps[editorState.maps.length - 1] : null;
                 editorState.maps.push(freshMap(curFx, prev));
+                editorState.activeMapIdx = editorState.maps.length - 1;
                 markDirty(); renderMaps(); updateSeries();
                 var cards = bodyEl.querySelectorAll('.map-card');
                 var lastCard = cards[cards.length - 1];
@@ -2851,11 +2978,15 @@
             canCreate = !!(perms.isAdmin || perms.isOrganizer);
             if (boundEvent) HWLayout.eventBar({ event: boundEvent, active: 'manage', perms: perms });
 
-            /* 按权限隐藏「成员维护」「导入 / 工具」页签 */
+            /* 本页专注赛果录入：常规成员调整已迁至战队页审批流，仅管理员/工具权限显示「导入 / 队伍工具」切换 */
+            var tabBarWrap = document.getElementById('tab-filters');
             var idsTabBtn = document.querySelector('#tab-filters [data-tab="ids-tab"]');
             var toolsTabBtn = document.querySelector('#tab-filters [data-tab="tools-tab"]');
-            if (idsTabBtn) idsTabBtn.hidden = !canManageRoster();
+            if (idsTabBtn) idsTabBtn.hidden = true;
             if (toolsTabBtn) toolsTabBtn.hidden = !canUseTools();
+            if (tabBarWrap) tabBarWrap.hidden = !canUseTools();
+            var vetoLink = document.getElementById('mgr-veto-link');
+            if (vetoLink && boundEvent) vetoLink.href = 'veto.html?event=' + encodeURIComponent(boundEvent.id);
 
             if (!(perms.isAdmin || perms.isOrganizer || perms.isEventCaptain || perms.isCaptain || HWAuth.getSession())) {
                 gate('<h3>需要登录</h3>' +
@@ -2870,6 +3001,11 @@
             }
             return resolveMyTeams().then(function (teams) {
                 myTeams = teams || [];
+                var trLink = document.getElementById('mgr-transfer-link');
+                if (trLink && myTeams.length) {
+                    trLink.href = 'team.html?season=' + encodeURIComponent(currentSeason) + '&name=' + encodeURIComponent(myTeams[0]);
+                    trLink.textContent = '我的战队 · 换队/离队 →';
+                }
                 document.getElementById('manage-shell').style.display = 'block';
                 return loadRoster().then(function () {
                     renderIds();

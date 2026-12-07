@@ -40,6 +40,59 @@
     .tm-role-row { display: grid; grid-template-columns: 44px 1fr 78px; align-items: center; gap: 10px; font-size: 12.5px; margin-bottom: 8px; }
     .tm-role-track { height: 8px; border-radius: 999px; background: var(--graphite); overflow: hidden; }
     .tm-role-fill { height: 100%; border-radius: 999px; }
+    /* ── 人员异动审批流 ── */
+    .rcr-item {
+      padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--obsidian); display: flex; flex-direction: column; gap: 8px;
+    }
+    .rcr-item + .rcr-item { margin-top: 10px; }
+    .rcr-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .rcr-title { font-size: 14px; font-weight: 600; color: var(--pure-white); display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .rcr-steps { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .rcr-chip {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 11.5px; padding: 2px 8px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--graphite); color: var(--ash);
+    }
+    .rcr-chip.ok { border-color: var(--success-green); color: var(--success-green); }
+    .rcr-chip.no { border-color: var(--tone-danger); color: var(--tone-danger); }
+    .rcr-chip.wait { border-color: var(--info-blue); color: var(--info-blue); }
+    .rcr-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--smoke); }
+    .rcr-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .rcr-warn {
+      font-size: 12px; padding: 6px 10px; border-radius: 8px;
+      background: var(--graphite); border: 1px solid var(--coral-pulse); color: var(--mist);
+    }
+    .rcr-hist { margin-top: 12px; }
+    .rcr-hist > summary { cursor: pointer; font-size: 12.5px; color: var(--smoke); list-style: none; }
+    .rcr-hist > summary::-webkit-details-marker { display: none; }
+    .rcr-hist > summary:hover { color: var(--pure-white); }
+    .rcr-seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 12px; }
+    .rcr-seg button {
+      height: 34px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--obsidian); color: var(--ash); font: inherit; font-size: 12.5px; cursor: pointer;
+      transition: border-color var(--t-hover) var(--ease-out), color var(--t-hover) var(--ease-out), background var(--t-hover) var(--ease-out);
+    }
+    .rcr-seg button.active { background: var(--graphite); color: var(--pure-white); border-color: var(--coral-pulse); font-weight: 600; }
+    @media (max-width: 560px) { .rcr-seg { grid-template-columns: repeat(2, 1fr); } }
+    .rcr-modal-back {
+      position: fixed; inset: 0; z-index: 900; background: rgba(0, 0, 0, .66);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .rcr-modal-back.open { display: flex; }
+    .rcr-modal {
+      width: 100%; max-width: 520px; max-height: 90vh; overflow-y: auto;
+      background: var(--ink); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px;
+    }
+    .rcr-modal-hd { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+    .rcr-modal-hd h3 { margin: 0; font-size: 16px; color: var(--pure-white); }
+    .rcr-field { margin-bottom: 12px; }
+    .rcr-field label { display: block; font-size: 12px; color: var(--smoke); margin-bottom: 5px; }
+    .rcr-preview-box {
+      padding: 10px 12px; border-radius: 10px; background: var(--obsidian); border: 1px solid var(--border);
+      margin-bottom: 12px;
+    }
+    .rcr-preview-box .lbl { font-size: 11.5px; color: var(--smoke); margin-bottom: 6px; display: block; }
   </style>
 </head>
 <body data-page="team">
@@ -63,8 +116,28 @@
     </section>
 
     <section class="card mt-16">
-      <div class="block-head"><h2>阵容</h2></div>
+      <div class="block-head" style="flex-wrap:wrap;gap:8px;">
+        <h2>阵容</h2>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="tm-lock-badge" class="badge badge-quiet" hidden>转会窗已锁定</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="tm-cap-open" hidden>转让队长</button>
+          <button type="button" class="btn btn-primary btn-sm" id="tm-rcr-open">申请换队 / 离队 / 互换</button>
+        </div>
+      </div>
       <div class="tm-roster" id="tm-roster"></div>
+    </section>
+
+    <section class="card mt-16" id="tm-rcr-card" hidden>
+      <div class="block-head" style="flex-wrap:wrap;gap:8px;">
+        <h2>人员异动与待确认</h2>
+        <span class="smoke" style="font-size:12px;" id="tm-rcr-sub">需相关选手与双方队长确认，再由管理员终审生效（72h 有效）</span>
+      </div>
+      <div id="tm-cap-inbox"></div>
+      <div id="tm-rcr-active"></div>
+      <details class="rcr-hist" id="tm-rcr-hist-wrap" hidden>
+        <summary id="tm-rcr-hist-sum">查看近期转会 / 异动记录 ▾</summary>
+        <div id="tm-rcr-hist" style="margin-top:8px;"></div>
+      </details>
     </section>
 
     <div class="tm-grid-2 mt-16">
@@ -88,6 +161,89 @@
     </section>
   </div></main>
 
+  <!-- 发起换队 / 离队 / 入队 / 互换弹窗 -->
+  <div class="rcr-modal-back" id="tm-rcr-modal" role="dialog" aria-modal="true" aria-labelledby="tm-rcr-modal-title">
+    <div class="rcr-modal">
+      <div class="rcr-modal-hd">
+        <h3 id="tm-rcr-modal-title">发起人员异动申请</h3>
+        <button type="button" class="btn btn-ghost btn-sm" id="tm-rcr-close" aria-label="关闭弹窗">×</button>
+      </div>
+      <div id="tm-rcr-lock-note" class="rcr-warn" style="margin-bottom:12px;" hidden>
+        当前赛季自助换队窗口已锁定。如有紧急调整需求，请联系管理员在管理后台处理。
+      </div>
+      <div class="rcr-seg" id="tm-rcr-seg" role="tablist" aria-label="异动类型">
+        <button type="button" data-mode="leave" role="tab">单纯离队</button>
+        <button type="button" data-mode="join" role="tab">自由人入队</button>
+        <button type="button" data-mode="transfer" class="active" role="tab">单向换队</button>
+        <button type="button" data-mode="swap" role="tab">双向互换</button>
+      </div>
+      <div class="rcr-field" id="tm-rcr-pa-wrap">
+        <label for="tm-rcr-pa" id="tm-rcr-pa-lbl">选择选手</label>
+        <select id="tm-rcr-pa" class="input" style="margin:0;"></select>
+        <div id="tm-rcr-pa-hint" class="smoke" style="font-size:11.5px;margin-top:4px;"></div>
+      </div>
+      <div class="rcr-field" id="tm-rcr-team-wrap">
+        <label for="tm-rcr-team" id="tm-rcr-team-lbl">目标战队（仅限同组别）</label>
+        <select id="tm-rcr-team" class="input" style="margin:0;"></select>
+        <div class="smoke" style="font-size:11.5px;margin-top:4px;">自助申请仅支持同组别战队；跨组调整请联系管理员在后台应急直调。</div>
+      </div>
+      <div class="rcr-field" id="tm-rcr-pb-wrap" hidden>
+        <label for="tm-rcr-pb">互换对方选手（需对方本人确认）</label>
+        <select id="tm-rcr-pb" class="input" style="margin:0;"></select>
+      </div>
+      <div class="rcr-preview-box">
+        <span class="lbl">预计审批流程（发起人自动确认，其余各方并行确认，72 小时内有效）</span>
+        <div class="rcr-steps" id="tm-rcr-preview"></div>
+        <div id="tm-rcr-size-warn" class="rcr-warn" style="margin-top:8px;" hidden></div>
+      </div>
+      <div class="rcr-field">
+        <label for="tm-rcr-reason">申请说明（选填，建议写明原因便于确认与终审）</label>
+        <textarea id="tm-rcr-reason" class="input" rows="2" maxlength="200" placeholder="例如：原队时间冲突，双方队长已沟通一致"></textarea>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-ghost btn-sm" id="tm-rcr-cancel">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="tm-rcr-submit">提交申请</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 转让队长弹窗（复用 team_transfer_requests） -->
+  <div class="rcr-modal-back" id="tm-cap-modal" role="dialog" aria-modal="true" aria-labelledby="tm-cap-modal-title">
+    <div class="rcr-modal" style="max-width:420px;">
+      <div class="rcr-modal-hd">
+        <h3 id="tm-cap-modal-title">转让队长</h3>
+        <button type="button" class="btn btn-ghost btn-sm" id="tm-cap-close" aria-label="关闭弹窗">×</button>
+      </div>
+      <p class="smoke" style="font-size:12.5px;margin:0 0 12px;">队长离队、换队或互换前，需先将队长身份转让给本队其他已绑定账号的队友，待对方在本页接受后生效。</p>
+      <div class="rcr-field">
+        <label for="tm-cap-sel">选择继任队长</label>
+        <select id="tm-cap-sel" class="input" style="margin:0;"></select>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-ghost btn-sm" id="tm-cap-cancel">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="tm-cap-submit">发送邀请</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 拒绝 / 驳回备注弹窗 -->
+  <div class="rcr-modal-back" id="tm-note-modal" role="dialog" aria-modal="true" aria-labelledby="tm-note-title">
+    <div class="rcr-modal" style="max-width:420px;">
+      <div class="rcr-modal-hd">
+        <h3 id="tm-note-title">填写说明</h3>
+        <button type="button" class="btn btn-ghost btn-sm" id="tm-note-close" aria-label="关闭弹窗">×</button>
+      </div>
+      <div class="rcr-field">
+        <label for="tm-note-input">备注原因（选填）</label>
+        <input type="text" id="tm-note-input" class="input" maxlength="200" placeholder="例如：暂未达成一致 / 人员不足">
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-ghost btn-sm" id="tm-note-cancel">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="tm-note-ok">确认</button>
+      </div>
+    </div>
+  </div>
+
 <script>
 (function () {
   'use strict';
@@ -98,8 +254,15 @@
   }
   var params = null;
   try { params = new URLSearchParams(window.location.search); } catch (e) {}
-  var teamName = params ? (params.get('name') || '') : '';
+  var teamName = params ? (params.get('name') || params.get('team') || '') : '';
   var season = HWLayout.validSeasonKey((params && params.get('season')) || 's6');
+  var activeEvent = null;
+  var rosterCache = [];
+  var statsMapCache = {};
+  var teamGroup = '';
+  var transferLocked = false;
+  var rcrMode = 'transfer';
+  var pendingNoteCb = null;
 
   function populateSeasonSelect() {
     var sel = document.getElementById('tm-season');
@@ -181,6 +344,11 @@
 
       /* 小图战绩与回合得失差（来自 *_matches） */
       var mine = roster.filter(function (p) { return p.team === teamName; });
+      rosterCache = roster.slice();
+      statsMapCache = statsMap;
+      teamGroup = (mine.find(function (p) { return p.group; }) || {}).group || '';
+      updateCaptainBtnVisibility_(mine, statsMap);
+      loadRosterChanges();
       var games = matches.filter(function (m) { return m.team_a === teamName || m.team_b === teamName; });
       games.sort(function (a, b) { return new Date(b.match_date || 0) - new Date(a.match_date || 0); });
 
@@ -361,19 +529,576 @@
     });
   }
 
+  var RCR_TYPE_LABEL = { leave: '离队', join: '入队', transfer: '换队', swap: '互换' };
+  var RCR_STATUS_BADGE = {
+    awaiting_parties: '<span class="badge badge-blue">待多方确认</span>',
+    awaiting_admin: '<span class="badge badge-coral">待管理员终审</span>',
+    approved: '<span class="badge badge-green">已生效</span>',
+    rejected: '<span class="badge badge-quiet">已拒绝</span>',
+    cancelled: '<span class="badge badge-quiet">已撤回</span>',
+    expired: '<span class="badge badge-quiet">已超时</span>'
+  };
+  var RCR_SLOT_ORDER = ['player_a', 'from_captain', 'to_captain', 'player_b'];
+
+  function updateCaptainBtnVisibility_(mine, statsMap) {
+    var btn = document.getElementById('tm-cap-open');
+    if (!btn) return;
+    var me = (typeof HWAuth !== 'undefined') ? HWAuth.getSession() : null;
+    if (!me) { btn.hidden = true; return; }
+    var isAdmin = !!(HWLayout.isAdminNow && HWLayout.isAdminNow());
+    var myGid = String(me.game_id || '').trim().toLowerCase();
+    var isCap = mine.some(function (p) {
+      var st = statsMap[p.name] || {};
+      if (st.role !== '队长') return false;
+      if (st.user_id && String(st.user_id) === String(me.id)) return true;
+      if (myGid && (String(st.game_id || '').trim().toLowerCase() === myGid || String(p.name || '').trim().toLowerCase() === myGid)) return true;
+      return false;
+    });
+    btn.hidden = !(isCap || isAdmin) || mine.length < 2;
+  }
+
+  function findCaptainName_(tName) {
+    var hit = rosterCache.find(function (p) {
+      return p.team === tName && statsMapCache[p.name] && statsMapCache[p.name].role === '队长';
+    });
+    return hit ? hit.name : '';
+  }
+
+  function formatCountdown_(iso) {
+    if (!iso) return '';
+    var ms = new Date(iso).getTime() - Date.now();
+    if (ms <= 0) return '已到期（待自动清理）';
+    var h = Math.floor(ms / 3600000);
+    var m = Math.floor((ms % 3600000) / 60000);
+    return h >= 1 ? ('剩余 ' + h + ' 小时' + (h < 12 && m ? ' ' + m + ' 分' : '')) : ('剩余 ' + Math.max(1, m) + ' 分钟');
+  }
+
+  function formatRcrTitle_(r) {
+    var a = esc(r.player_a_gid || '—');
+    if (r.change_type === 'leave') return a + ' 离开 ' + esc(r.from_team || teamName);
+    if (r.change_type === 'join') return a + ' 加入 ' + esc(r.to_team || teamName);
+    if (r.change_type === 'swap') return a + '（' + esc(r.from_team) + '） ↔ ' + esc(r.player_b_gid || '—') + '（' + esc(r.to_team) + '）';
+    return a + '：' + esc(r.from_team) + ' → ' + esc(r.to_team);
+  }
+
+  function renderRcrChips_(r) {
+    var ap = (r.approvals && typeof r.approvals === 'object') ? r.approvals : {};
+    var parts = [];
+    RCR_SLOT_ORDER.forEach(function (k) {
+      var slot = ap[k];
+      if (!slot || !slot.required) return;
+      var cls = slot.status === 'approved' ? 'ok' : slot.status === 'rejected' ? 'no' : 'wait';
+      var mark = slot.status === 'approved' ? '✓' : slot.status === 'rejected' ? '✕' : '⏳';
+      parts.push('<span class="rcr-chip ' + cls + '">' + mark + ' ' + esc(slot.label || k) + '</span>');
+    });
+    var admCls = r.status === 'approved' ? 'ok' : (r.status === 'rejected' && !parts.some(function (x) { return x.indexOf('rcr-chip no') >= 0; }) ? 'no' : (r.status === 'awaiting_admin' ? 'wait' : ''));
+    var admMark = admCls === 'ok' ? '✓' : admCls === 'no' ? '✕' : '⏳';
+    parts.push('<span class="rcr-chip ' + admCls + '">' + admMark + ' 管理员终审</span>');
+    return parts.join('');
+  }
+
+  function openNoteModal_(title, cb) {
+    pendingNoteCb = cb;
+    var modal = document.getElementById('tm-note-modal');
+    var tEl = document.getElementById('tm-note-title');
+    var inp = document.getElementById('tm-note-input');
+    if (tEl) tEl.textContent = title || '填写说明';
+    if (inp) inp.value = '';
+    if (modal) modal.classList.add('open');
+    if (inp) inp.focus();
+  }
+
+  function loadSeasonLock_() {
+    var sb = HWAuth.getClient();
+    return sb.from('seasons').select('season_key, status, transfer_locked').eq('season_key', season).maybeSingle()
+      .then(function (r) {
+        var row = r && !r.error ? r.data : null;
+        transferLocked = !!(row && (row.transfer_locked || row.status === 'archived'));
+        var b = document.getElementById('tm-lock-badge');
+        if (b) {
+          b.hidden = !transferLocked;
+          b.textContent = (row && row.status === 'archived') ? '赛季已归档' : '转会窗已锁定';
+        }
+      }, function () { transferLocked = false; });
+  }
+
+  function loadRosterChanges() {
+    var card = document.getElementById('tm-rcr-card');
+    var capBox = document.getElementById('tm-cap-inbox');
+    var actBox = document.getElementById('tm-rcr-active');
+    var histWrap = document.getElementById('tm-rcr-hist-wrap');
+    var histBox = document.getElementById('tm-rcr-hist');
+    var histSum = document.getElementById('tm-rcr-hist-sum');
+    if (!card || !actBox) return;
+    var sb = HWAuth.getClient();
+    var me = (typeof HWAuth !== 'undefined') ? HWAuth.getSession() : null;
+    var isAdmin = !!(HWLayout.isAdminNow && HWLayout.isAdminNow());
+    var isOrg = !!(me && activeEvent && String(activeEvent.organizer_id) === String(me.id));
+
+    Promise.all([
+      loadSeasonLock_(),
+      sb.from('roster_change_requests')
+        .select('*')
+        .eq('season', season)
+        .order('created_at', { ascending: false })
+        .limit(80)
+        .then(function (r) { return (r && !r.error && r.data) || []; }, function () { return []; }),
+      sb.from('team_transfer_requests')
+        .select('*')
+        .eq('season', season)
+        .eq('team_name', teamName)
+        .eq('status', 'pending')
+        .then(function (r) { return (r && !r.error && r.data) || []; }, function () { return []; })
+    ]).then(function (rs) {
+      var allReqs = rs[1].filter(function (x) { return x.from_team === teamName || x.to_team === teamName; });
+      var capReqs = rs[2];
+      var now = Date.now();
+      var active = allReqs.filter(function (x) {
+        return (x.status === 'awaiting_parties' || x.status === 'awaiting_admin') && (!x.expires_at || new Date(x.expires_at).getTime() > now);
+      });
+      var history = allReqs.filter(function (x) { return active.indexOf(x) < 0; }).slice(0, 12);
+
+      if (capBox) {
+        var myCapReqs = me ? capReqs.filter(function (c) {
+          return String(c.to_user_id) === String(me.id) || String(c.from_user_id) === String(me.id) || isAdmin;
+        }) : [];
+        capBox.innerHTML = myCapReqs.map(function (c) {
+          var isInvitee = me && String(c.to_user_id) === String(me.id);
+          return '<div class="rcr-item" style="margin-bottom:10px;border-color:var(--coral-pulse);">' +
+            '<div class="rcr-top">' +
+              '<span class="rcr-title"><span class="badge badge-coral">队长转让</span>' +
+              (isInvitee ? '邀请你担任「' + esc(c.team_name) + '」新队长' : '「' + esc(c.team_name) + '」队长转让待对方确认') + '</span>' +
+              (isInvitee
+                ? '<span class="rcr-acts"><button type="button" class="btn btn-primary btn-sm" data-cap-acc="' + c.id + '">接受</button>' +
+                  '<button type="button" class="btn btn-ghost btn-sm" data-cap-rej="' + c.id + '">拒绝</button></span>'
+                : '<span class="smoke" style="font-size:12px;">等待受邀队友在本页确认</span>') +
+            '</div></div>';
+        }).join('');
+        Array.prototype.forEach.call(capBox.querySelectorAll('[data-cap-acc],[data-cap-rej]'), function (b) {
+          b.addEventListener('click', function () {
+            var accept = b.hasAttribute('data-cap-acc');
+            var cid = Number(accept ? b.dataset.capAcc : b.dataset.capRej);
+            decideCaptainTransfer_(cid, accept);
+          });
+        });
+      }
+
+      if (!active.length && !history.length && !(capBox && capBox.innerHTML)) {
+        card.hidden = true;
+        return;
+      }
+      card.hidden = false;
+
+      var teamCounts = {};
+      rosterCache.forEach(function (p) { if (p.team) teamCounts[p.team] = (teamCounts[p.team] || 0) + 1; });
+
+      actBox.innerHTML = active.length
+        ? active.map(function (r) {
+            var ap = (r.approvals && typeof r.approvals === 'object') ? r.approvals : {};
+            var myPending = false;
+            if (me && r.status === 'awaiting_parties') {
+              RCR_SLOT_ORDER.forEach(function (k) {
+                var s = ap[k];
+                if (s && s.required && s.status === 'pending' && String(s.uid) === String(me.id)) myPending = true;
+              });
+            }
+            var canFinal = me && r.status === 'awaiting_admin' && (isAdmin || isOrg);
+            var canCancel = me && (String(r.requester_id) === String(me.id) || isAdmin);
+            var dropWarn = '';
+            if ((r.change_type === 'leave' || r.change_type === 'transfer') && r.from_team && (teamCounts[r.from_team] || 0) <= 5) {
+              dropWarn = '<div class="rcr-warn">提示：通过后「' + esc(r.from_team) + '」人数将变为 ' + Math.max(0, (teamCounts[r.from_team] || 0) - 1) + ' 人（不足 5 人，不影响审批）。</div>';
+            }
+            var acts = [];
+            if (myPending) {
+              acts.push('<button type="button" class="btn btn-primary btn-sm" data-rcr-ok="' + r.id + '">同意</button>');
+              acts.push('<button type="button" class="btn btn-ghost btn-sm" data-rcr-no="' + r.id + '">拒绝</button>');
+            }
+            if (canFinal) {
+              acts.push('<button type="button" class="btn btn-primary btn-sm" data-rcr-ok="' + r.id + '">终审通过</button>');
+              acts.push('<button type="button" class="btn btn-ghost btn-sm" data-rcr-no="' + r.id + '">驳回</button>');
+            }
+            if (canCancel) {
+              acts.push('<button type="button" class="btn btn-ghost btn-sm" data-rcr-cancel="' + r.id + '">撤回</button>');
+            }
+            return '<div class="rcr-item">' +
+              '<div class="rcr-top">' +
+                '<span class="rcr-title"><span class="badge badge-quiet">' + esc(RCR_TYPE_LABEL[r.change_type] || r.change_type) + '</span>' +
+                formatRcrTitle_(r) + '</span>' +
+                (RCR_STATUS_BADGE[r.status] || '') +
+              '</div>' +
+              '<div class="rcr-steps">' + renderRcrChips_(r) + '</div>' +
+              dropWarn +
+              (r.reason ? '<div class="smoke" style="font-size:12px;">说明：' + esc(r.reason) + '</div>' : '') +
+              '<div class="rcr-meta">' +
+                '<span>发起人：' + esc(r.requester_name || '—') + ' · ' + esc(r.group || '') + ' · ' + esc(formatCountdown_(r.expires_at)) + '</span>' +
+                (acts.length ? '<span class="rcr-acts">' + acts.join('') + '</span>' : '') +
+              '</div></div>';
+          }).join('')
+        : '<div class="smoke" style="font-size:12.5px;padding:4px 0;">当前没有进行中的人员异动申请。</div>';
+
+      Array.prototype.forEach.call(actBox.querySelectorAll('[data-rcr-ok]'), function (b) {
+        b.addEventListener('click', function () { decideRcr_(Number(b.dataset.rcrOk), 'approve', ''); });
+      });
+      Array.prototype.forEach.call(actBox.querySelectorAll('[data-rcr-no]'), function (b) {
+        b.addEventListener('click', function () {
+          var id = Number(b.dataset.rcrNo);
+          openNoteModal_('拒绝 / 驳回申请', function (note) { decideRcr_(id, 'reject', note); });
+        });
+      });
+      Array.prototype.forEach.call(actBox.querySelectorAll('[data-rcr-cancel]'), function (b) {
+        b.addEventListener('click', function () {
+          var id = Number(b.dataset.rcrCancel);
+          HWLayout.confirmDialog({ title: '撤回异动申请', message: '确定撤回这条人员异动申请吗？撤回后各方无需再确认。', okText: '确认撤回', danger: true })
+            .then(function (ok) { if (ok) cancelRcr_(id); });
+        });
+      });
+
+      if (histWrap && histBox) {
+        histWrap.hidden = !history.length;
+        if (histSum) histSum.textContent = '查看近期转会 / 异动记录（' + history.length + ' 条）▾';
+        histBox.innerHTML = history.map(function (r) {
+          var st = (r.status === 'awaiting_parties' || r.status === 'awaiting_admin') ? 'expired' : r.status;
+          var dt = String(r.decided_at || r.updated_at || r.created_at || '').slice(0, 10);
+          return '<div class="rcr-item">' +
+            '<div class="rcr-top">' +
+              '<span class="rcr-title" style="font-size:13px;"><span class="badge badge-quiet">' + esc(RCR_TYPE_LABEL[r.change_type] || r.change_type) + '</span>' +
+              formatRcrTitle_(r) + '</span>' +
+              (RCR_STATUS_BADGE[st] || '') +
+            '</div>' +
+            '<div class="rcr-meta"><span>' + esc(dt) + ' · 发起：' + esc(r.requester_name || '—') +
+            (r.admin_note ? ' · 备注：' + esc(r.admin_note) : '') + '</span></div></div>';
+        }).join('');
+      }
+    });
+  }
+
+  function decideRcr_(reqId, decision, note) {
+    var me = HWAuth.getSession();
+    if (!me) { HWAuth.openModal({ stay: true }); return; }
+    HWAuth.getClient().rpc('decide_roster_change', {
+      p_actor_id: me.id,
+      p_request_id: reqId,
+      p_decision: decision,
+      p_note: note || '',
+      p_session_token: HWAuth.getSessionToken()
+    }).then(function (r) {
+      if (r.error) throw new Error(r.error.message);
+      if (r.data && r.data.error) throw new Error(r.data.error);
+      var st = r.data && r.data.status;
+      var warns = (r.data && Array.isArray(r.data.warnings) && r.data.warnings.length) ? ('（提醒：' + r.data.warnings.join('；') + '）') : '';
+      if (st === 'approved') HWLayout.toast('已终审通过，花名册已同步更新！' + warns);
+      else if (st === 'awaiting_admin') HWLayout.toast('各方已确认完毕，已转交管理员终审');
+      else if (st === 'rejected') HWLayout.toast('已拒绝该申请');
+      else HWLayout.toast('已记录你的确认，等待其余相关方处理');
+      loadTeam();
+    }).catch(function (e) { HWLayout.toast('操作失败：' + (e.message || e), 'err'); });
+  }
+
+  function cancelRcr_(reqId) {
+    var me = HWAuth.getSession();
+    if (!me) return;
+    HWAuth.getClient().rpc('cancel_roster_change', {
+      p_actor_id: me.id,
+      p_request_id: reqId,
+      p_session_token: HWAuth.getSessionToken()
+    }).then(function (r) {
+      if (r.error) throw new Error(r.error.message);
+      if (r.data && r.data.error) throw new Error(r.data.error);
+      HWLayout.toast('已撤回申请');
+      loadRosterChanges();
+    }).catch(function (e) { HWLayout.toast('撤回失败：' + (e.message || e), 'err'); });
+  }
+
+  function decideCaptainTransfer_(id, accept) {
+    var me = HWAuth.getSession();
+    if (!me) return;
+    var sb = HWAuth.getClient();
+    var sT = HWLayout.seasonTable(season, 'player_stats');
+    sb.from('team_transfer_requests').select('*').eq('id', id).maybeSingle().then(function (r) {
+      var req = r && r.data;
+      if (!req || String(req.to_user_id) !== String(me.id) || req.status !== 'pending') {
+        HWLayout.toast('该邀请不可处理或已过期', 'info'); return;
+      }
+      return sb.from('team_transfer_requests')
+        .update({ status: accept ? 'accepted' : 'rejected', decided_at: new Date().toISOString() }).eq('id', id)
+        .then(function (u) {
+          if (u.error) throw new Error(u.error.message);
+          if (!accept) { HWLayout.toast('已拒绝队长转让'); return; }
+          return sb.from(sT).update({ role: '选手' }).eq('team', req.team_name).eq('role', '队长')
+            .then(function () {
+              return sb.from(sT).update({ role: '队长' }).eq('team', req.team_name).eq('game_id', me.game_id || '__none__');
+            }).then(function () {
+              HWLayout.writeAudit('team.transfer', 'team', req.team_name, { to: me.id, season: season });
+              HWLayout.toast('你已成为「' + req.team_name + '」队长');
+            });
+        });
+    }).then(loadTeam).catch(function (e) { HWLayout.toast('处理失败：' + (e.message || e), 'err'); });
+  }
+
+  function refreshRcrModalFields_() {
+    var seg = document.getElementById('tm-rcr-seg');
+    if (seg) {
+      Array.prototype.forEach.call(seg.querySelectorAll('button'), function (b) {
+        b.classList.toggle('active', b.dataset.mode === rcrMode);
+      });
+    }
+    var paSel = document.getElementById('tm-rcr-pa');
+    var paLbl = document.getElementById('tm-rcr-pa-lbl');
+    var teamWrap = document.getElementById('tm-rcr-team-wrap');
+    var teamSel = document.getElementById('tm-rcr-team');
+    var teamLbl = document.getElementById('tm-rcr-team-lbl');
+    var pbWrap = document.getElementById('tm-rcr-pb-wrap');
+    var mine = rosterCache.filter(function (p) { return p.team === teamName; });
+    var freeAgents = rosterCache.filter(function (p) {
+      return !p.team && (!teamGroup || !p.group || p.group === teamGroup);
+    });
+    var sameGroupTeams = [];
+    var seen = {};
+    rosterCache.forEach(function (p) {
+      if (!p.team || p.team === teamName || seen[p.team]) return;
+      if (teamGroup && p.group && p.group !== teamGroup) return;
+      seen[p.team] = 1;
+      sameGroupTeams.push(p.team);
+    });
+    sameGroupTeams.sort();
+
+    if (rcrMode === 'join') {
+      paLbl.textContent = '选择自由人选手（加入 ' + teamName + '）';
+      paSel.innerHTML = freeAgents.length
+        ? freeAgents.map(function (p) {
+            var gid = (statsMapCache[p.name] && statsMapCache[p.name].game_id) || '';
+            return '<option value="' + esc(p.name) + '">' + esc(p.name) + (gid ? ' (' + esc(gid) + ')' : '') + (p.group ? ' · ' + esc(p.group) : '') + '</option>';
+          }).join('')
+        : '<option value="">当前同组别暂无自由人</option>';
+      teamWrap.hidden = true;
+      pbWrap.hidden = true;
+    } else {
+      paLbl.textContent = rcrMode === 'leave' ? '选择离队选手（' + teamName + '）' : '选择本队选手（' + teamName + '）';
+      paSel.innerHTML = mine.length
+        ? mine.map(function (p) {
+            var st = statsMapCache[p.name] || {};
+            var capTag = st.role === '队长' ? ' [队长·需先转让]' : '';
+            return '<option value="' + esc(p.name) + '">' + esc(p.name) + (st.game_id ? ' (' + esc(st.game_id) + ')' : '') + capTag + '</option>';
+          }).join('')
+        : '<option value="">本队暂无成员</option>';
+      teamWrap.hidden = (rcrMode === 'leave');
+      if (teamLbl) teamLbl.textContent = rcrMode === 'swap' ? '互换目标战队（同组别）' : '目标战队（同组别）';
+      var prevT = teamSel.value;
+      teamSel.innerHTML = sameGroupTeams.length
+        ? sameGroupTeams.map(function (t) { return '<option value="' + esc(t) + '"' + (t === prevT ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('')
+        : '<option value="">暂无同组别其他战队</option>';
+      pbWrap.hidden = (rcrMode !== 'swap');
+      refreshSwapPlayerB_();
+    }
+    refreshRcrPreview_();
+  }
+
+  function refreshSwapPlayerB_() {
+    var pbSel = document.getElementById('tm-rcr-pb');
+    var tName = (document.getElementById('tm-rcr-team') || {}).value || '';
+    if (!pbSel) return;
+    var list = rosterCache.filter(function (p) { return p.team === tName; });
+    pbSel.innerHTML = list.length
+      ? list.map(function (p) {
+          var st = statsMapCache[p.name] || {};
+          var capTag = st.role === '队长' ? ' [队长·需先转让]' : '';
+          return '<option value="' + esc(p.name) + '">' + esc(p.name) + (st.game_id ? ' (' + esc(st.game_id) + ')' : '') + capTag + '</option>';
+        }).join('')
+      : '<option value="">该队暂无成员</option>';
+  }
+
+  function refreshRcrPreview_() {
+    var pa = (document.getElementById('tm-rcr-pa') || {}).value || '';
+    var toT = (document.getElementById('tm-rcr-team') || {}).value || '';
+    var pb = (document.getElementById('tm-rcr-pb') || {}).value || '';
+    var hint = document.getElementById('tm-rcr-pa-hint');
+    var prev = document.getElementById('tm-rcr-preview');
+    var warn = document.getElementById('tm-rcr-size-warn');
+    var subBtn = document.getElementById('tm-rcr-submit');
+    var isAdmin = !!(HWLayout.isAdminNow && HWLayout.isAdminNow());
+    var isCapA = !!(pa && rcrMode !== 'join' && statsMapCache[pa] && statsMapCache[pa].role === '队长');
+    var isCapB = !!(pb && rcrMode === 'swap' && statsMapCache[pb] && statsMapCache[pb].role === '队长');
+    if (hint) {
+      hint.textContent = isCapA
+        ? '⚠ 该选手是当前队长，需先点击「转让队长」后才能离队 / 换队 / 互换。'
+        : (isCapB ? '⚠ 对方选手是该队队长，需对方先转让队长。' : '');
+      hint.style.color = (isCapA || isCapB) ? 'var(--tone-danger)' : '';
+    }
+    var steps = [];
+    if (pa) steps.push('<span class="rcr-chip wait">选手 · ' + esc(pa) + '</span>');
+    var capFrom = findCaptainName_(teamName);
+    var capTo = findCaptainName_(rcrMode === 'join' ? teamName : toT);
+    if (rcrMode === 'leave' || rcrMode === 'transfer' || rcrMode === 'swap') {
+      steps.push('<span class="rcr-chip wait">原队长 · ' + esc(capFrom || teamName + ' 队长') + '</span>');
+    }
+    if (rcrMode === 'join' || rcrMode === 'transfer' || rcrMode === 'swap') {
+      var tn = rcrMode === 'join' ? teamName : toT;
+      if (tn) steps.push('<span class="rcr-chip wait">新队长 · ' + esc(capTo || tn + ' 队长') + '</span>');
+    }
+    if (rcrMode === 'swap' && pb) {
+      steps.push('<span class="rcr-chip wait">对方选手 · ' + esc(pb) + '</span>');
+    }
+    steps.push('<span class="rcr-chip">管理员终审</span>');
+    if (prev) prev.innerHTML = steps.join('<span class="smoke" style="font-size:11px;">→</span>');
+
+    var myCount = rosterCache.filter(function (p) { return p.team === teamName; }).length;
+    if (warn) {
+      if ((rcrMode === 'leave' || rcrMode === 'transfer') && myCount <= 5 && myCount > 0) {
+        warn.hidden = false;
+        warn.textContent = '软提醒：通过后「' + teamName + '」人数将变为 ' + (myCount - 1) + ' 人（不足 5 人），仍可提交，终审时管理员会看到该提示。';
+      } else {
+        warn.hidden = true;
+      }
+    }
+    if (subBtn) {
+      subBtn.disabled = (transferLocked && !isAdmin) || !pa || isCapA || isCapB ||
+        ((rcrMode === 'transfer' || rcrMode === 'swap') && !toT) ||
+        (rcrMode === 'swap' && !pb);
+    }
+  }
+
+  function wireRcrModals_() {
+    var modal = document.getElementById('tm-rcr-modal');
+    var openBtn = document.getElementById('tm-rcr-open');
+    var closeRcr = function () { if (modal) modal.classList.remove('open'); };
+    if (openBtn) openBtn.addEventListener('click', function () {
+      var me = (typeof HWAuth !== 'undefined') ? HWAuth.getSession() : null;
+      if (!me) {
+        HWAuth.openModal({ stay: true }).then(function () { loadTeam(); }).catch(function () {});
+        return;
+      }
+      var ln = document.getElementById('tm-rcr-lock-note');
+      if (ln) ln.hidden = !(transferLocked && !(HWLayout.isAdminNow && HWLayout.isAdminNow()));
+      document.getElementById('tm-rcr-reason').value = '';
+      refreshRcrModalFields_();
+      if (modal) modal.classList.add('open');
+    });
+    ['tm-rcr-close', 'tm-rcr-cancel'].forEach(function (id) {
+      var el = document.getElementById(id); if (el) el.addEventListener('click', closeRcr);
+    });
+    var seg = document.getElementById('tm-rcr-seg');
+    if (seg) seg.addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-mode]');
+      if (!b) return;
+      rcrMode = b.dataset.mode;
+      refreshRcrModalFields_();
+    });
+    var paSel = document.getElementById('tm-rcr-pa');
+    var tSel = document.getElementById('tm-rcr-team');
+    var pbSel = document.getElementById('tm-rcr-pb');
+    if (paSel) paSel.addEventListener('change', refreshRcrPreview_);
+    if (tSel) tSel.addEventListener('change', function () { refreshSwapPlayerB_(); refreshRcrPreview_(); });
+    if (pbSel) pbSel.addEventListener('change', refreshRcrPreview_);
+
+    var subBtn = document.getElementById('tm-rcr-submit');
+    if (subBtn) subBtn.addEventListener('click', function () {
+      var me = HWAuth.getSession();
+      if (!me) return;
+      var pa = paSel ? paSel.value : '';
+      var toT = rcrMode === 'join' ? teamName : (rcrMode === 'leave' ? '' : (tSel ? tSel.value : ''));
+      var pb = rcrMode === 'swap' ? (pbSel ? pbSel.value : '') : '';
+      var reason = (document.getElementById('tm-rcr-reason').value || '').trim();
+      subBtn.disabled = true;
+      HWAuth.getClient().rpc('create_roster_change', {
+        p_requester_id: me.id,
+        p_season: season,
+        p_group: teamGroup || '',
+        p_change_type: rcrMode,
+        p_player_a_gid: pa,
+        p_to_team: toT,
+        p_player_b_gid: pb,
+        p_reason: reason,
+        p_event_id: (activeEvent && activeEvent.id) || null,
+        p_session_token: HWAuth.getSessionToken()
+      }).then(function (r) {
+        if (r.error) throw new Error(r.error.message);
+        if (r.data && r.data.error) throw new Error(r.data.error);
+        closeRcr();
+        var st = r.data && r.data.status;
+        HWLayout.toast(st === 'awaiting_admin' ? '申请已提交，直接进入管理员终审' : '申请已发起，已向相关方发送站内通知');
+        loadRosterChanges();
+      }).catch(function (e) {
+        HWLayout.toast('提交失败：' + (e.message || e), 'err');
+      }).then(function () { refreshRcrPreview_(); });
+    });
+
+    /* 转让队长弹窗 */
+    var capModal = document.getElementById('tm-cap-modal');
+    var capOpen = document.getElementById('tm-cap-open');
+    var closeCap = function () { if (capModal) capModal.classList.remove('open'); };
+    if (capOpen) capOpen.addEventListener('click', function () {
+      var sel = document.getElementById('tm-cap-sel');
+      var candidates = rosterCache.filter(function (p) {
+        return p.team === teamName && !(statsMapCache[p.name] && statsMapCache[p.name].role === '队长');
+      });
+      sel.innerHTML = candidates.length
+        ? candidates.map(function (p) {
+            var gid = (statsMapCache[p.name] && statsMapCache[p.name].game_id) || '';
+            return '<option value="' + esc(gid || p.name) + '" data-name="' + esc(p.name) + '">' + esc(p.name) + (gid ? ' (' + esc(gid) + ')' : ' · 未绑游戏 ID') + '</option>';
+          }).join('')
+        : '<option value="">暂无可选队友</option>';
+      if (capModal) capModal.classList.add('open');
+    });
+    ['tm-cap-close', 'tm-cap-cancel'].forEach(function (id) {
+      var el = document.getElementById(id); if (el) el.addEventListener('click', closeCap);
+    });
+    var capSub = document.getElementById('tm-cap-submit');
+    if (capSub) capSub.addEventListener('click', function () {
+      var me = HWAuth.getSession();
+      var sel = document.getElementById('tm-cap-sel');
+      if (!me || !sel || !sel.value) return;
+      var gid = sel.value;
+      var opt = sel.options[sel.selectedIndex];
+      var pname = (opt && opt.dataset.name) || gid;
+      var sb = HWAuth.getClient();
+      capSub.disabled = true;
+      sb.from('site_users').select('id').eq('game_id', gid).maybeSingle().then(function (u) {
+        if (u.error) throw new Error(u.error.message);
+        if (!u.data || !u.data.id) throw new Error('「' + pname + '」尚未在站内账号绑定对应游戏 ID，请先让对方完善资料');
+        return sb.from('team_transfer_requests').insert([{
+          season: season, team_name: teamName, from_user_id: me.id, to_user_id: u.data.id
+        }]).then(function (ins) {
+          if (ins.error) throw new Error(ins.error.message);
+          var link = 'team.html?season=' + encodeURIComponent(season) + '&name=' + encodeURIComponent(teamName);
+          HWLayout.notifyUser(u.data.id, '队长转让邀请', '「' + teamName + '」邀请你担任队长，请前往战队页确认。', link);
+          closeCap();
+          HWLayout.toast('已向 ' + pname + ' 发送队长转让邀请');
+          loadRosterChanges();
+        });
+      }).catch(function (e) { HWLayout.toast('发起失败：' + (e.message || e), 'err'); })
+        .then(function () { capSub.disabled = false; });
+    });
+
+    /* 备注弹窗 */
+    var nModal = document.getElementById('tm-note-modal');
+    var closeN = function () { if (nModal) nModal.classList.remove('open'); pendingNoteCb = null; };
+    ['tm-note-close', 'tm-note-cancel'].forEach(function (id) {
+      var el = document.getElementById(id); if (el) el.addEventListener('click', closeN);
+    });
+    var nOk = document.getElementById('tm-note-ok');
+    if (nOk) nOk.addEventListener('click', function () {
+      var cb = pendingNoteCb;
+      var val = (document.getElementById('tm-note-input').value || '').trim();
+      closeN();
+      if (cb) cb(val);
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     populateSeasonSelect();
+    wireRcrModals_();
     if (!teamName) {
       document.getElementById('tm-sub').textContent = '缺少战队参数（?name=）';
       document.getElementById('tm-stats').innerHTML = '';
       document.getElementById('tm-roster').innerHTML = '<div class="empty-state">未指定战队</div>';
       document.getElementById('tm-recent').innerHTML = '';
+      var rBtn = document.getElementById('tm-rcr-open'); if (rBtn) rBtn.hidden = true;
       HWLayout.eventBar({ event: null });
       return;
     }
     document.title = teamName + ' · 战队 · HWVCTS';
     document.getElementById('tm-title').textContent = teamName;
-    HWLayout.resolveEvent().then(function (ev) { HWLayout.eventBar({ event: ev }); });
+    HWLayout.resolveEvent().then(function (ev) { activeEvent = ev || null; HWLayout.eventBar({ event: ev }); });
     loadTeam();
   });
 })();

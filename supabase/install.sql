@@ -3547,6 +3547,773 @@ end;
 $fn$;
 grant execute on function public.settle_prop_bets(bigint, text, bigint, text, text, text) to anon, authenticated, service_role;
 
+-- 5.11 人员异动审批流（离队 / 入队 / 单向换队 / 双向互换）+ 管理员应急直调 ----
+--   两阶段状态机：awaiting_parties（相关队员与队长并行确认）→ awaiting_admin（活动管理员/组织者终审）→ approved
+--   任意一方拒绝 → rejected；发起人/管理员撤回 → cancelled；超时（72h）→ expired
+--   注：保留 team_transfer_requests 专职「队长转让」，不混用；历史 *_matches 保持原样不动。
+alter table if exists public.seasons
+    add column if not exists transfer_locked boolean not null default false;
+
+create table if not exists public.roster_change_requests (
+    id               bigint generated always as identity primary key,
+    season           text not null default 's6',
+    event_id         bigint references public.events(id) on delete set null,
+    "group"          text not null default '',
+    change_type      text not null check (change_type in ('leave', 'join', 'transfer', 'swap')),
+    requester_id     bigint not null references public.site_users(id) on delete cascade,
+    requester_name   text not null default '',
+    player_a_gid     text not null,
+    player_a_uid     bigint references public.site_users(id) on delete set null,
+    from_team        text not null default '',
+    to_team          text not null default '',
+    player_b_gid     text not null default '',
+    player_b_uid     bigint references public.site_users(id) on delete set null,
+    from_captain_uid bigint references public.site_users(id) on delete set null,
+    to_captain_uid   bigint references public.site_users(id) on delete set null,
+    approvals        jsonb not null default '{}'::jsonb,
+    status           text not null default 'awaiting_parties'
+                     check (status in ('awaiting_parties', 'awaiting_admin', 'approved', 'rejected', 'cancelled', 'expired')),
+    reason           text not null default '',
+    admin_note       text not null default '',
+    decided_by       bigint references public.site_users(id) on delete set null,
+    expires_at       timestamptz not null default (now() + interval '72 hours'),
+    created_at       timestamptz not null default now(),
+    updated_at       timestamptz not null default now(),
+    decided_at       timestamptz
+);
+create index if not exists idx_rcr_season_status on public.roster_change_requests (season, status, created_at desc);
+create index if not exists idx_rcr_teams on public.roster_change_requests (season, from_team, to_team);
+alter table public.roster_change_requests enable row level security;
+drop policy if exists "rcr_read" on public.roster_change_requests;
+create policy "rcr_read" on public.roster_change_requests for select using (true);
+revoke insert, update, delete on public.roster_change_requests from anon, authenticated;
+grant select on public.roster_change_requests to anon, authenticated;
+grant all on public.roster_change_requests to service_role;
+
+/* 内部辅助：按赛季与花名册名/游戏 ID 解析站内 user_id（兼容尚未添加 user_id 列的赛季表） */
+create or replace function public._resolve_player_uid(p_season text, p_gid text)
+returns bigint language plpgsql security definer set search_path = public as $fn$
+declare
+    v_uid       bigint;
+    v_stats_gid text;
+    v_has_uid   boolean := false;
+    v_key       text := lower(trim(coalesce(p_gid, '')));
+begin
+    if v_key = '' then return null; end if;
+    if p_season ~ '^s[0-9]{1,3}$' and to_regclass('public.' || p_season || '_player_stats') is not null then
+        select exists (
+            select 1 from information_schema.columns
+             where table_schema = 'public' and table_name = p_season || '_player_stats' and column_name = 'user_id'
+        ) into v_has_uid;
+        if v_has_uid then
+            execute format(
+                'select user_id, game_id from public.%I where lower(trim(coalesce(game_id,''''))) = $1 or lower(trim(coalesce(player_name,''''))) = $1 order by (user_id is not null) desc, id limit 1',
+                p_season || '_player_stats'
+            ) into v_uid, v_stats_gid using v_key;
+        else
+            execute format(
+                'select game_id from public.%I where lower(trim(coalesce(game_id,''''))) = $1 or lower(trim(coalesce(player_name,''''))) = $1 order by id limit 1',
+                p_season || '_player_stats'
+            ) into v_stats_gid using v_key;
+        end if;
+        if v_uid is not null then return v_uid; end if;
+    end if;
+    select id into v_uid from public.site_users
+     where lower(trim(coalesce(game_id, ''))) = v_key
+        or (coalesce(trim(v_stats_gid), '') <> '' and lower(trim(coalesce(game_id, ''))) = lower(trim(v_stats_gid)))
+     limit 1;
+    if v_uid is not null then return v_uid; end if;
+    if to_regclass('public.reg_profiles') is not null then
+        select user_id into v_uid from public.reg_profiles
+         where user_id is not null
+           and (lower(trim(coalesce(game_id, ''))) = v_key
+                or (coalesce(trim(v_stats_gid), '') <> '' and lower(trim(coalesce(game_id, ''))) = lower(trim(v_stats_gid))))
+         limit 1;
+    end if;
+    return v_uid;
+end; $fn$;
+revoke all on function public._resolve_player_uid(text, text) from public, anon, authenticated;
+
+/* 内部辅助：按赛季、组别与队名查找队长 user_id 与显示名 */
+create or replace function public._resolve_team_captain(p_season text, p_team text, p_group text default '')
+returns table(cap_uid bigint, cap_label text) language plpgsql security definer set search_path = public as $fn$
+declare v_gid text; v_pname text; v_uid bigint; v_has_uid boolean := false;
+begin
+    if coalesce(trim(p_team), '') = '' or p_season !~ '^s[0-9]{1,3}$' then return; end if;
+    if to_regclass('public.' || p_season || '_player_stats') is not null then
+        select exists (
+            select 1 from information_schema.columns
+             where table_schema = 'public' and table_name = p_season || '_player_stats' and column_name = 'user_id'
+        ) into v_has_uid;
+        if v_has_uid then
+            execute format(
+                'select user_id, game_id, player_name from public.%I where team = $1 and role = ''队长'' and ($2 = '''' or coalesce("group",'''') = $2) order by id limit 1',
+                p_season || '_player_stats'
+            ) into v_uid, v_gid, v_pname using p_team, coalesce(p_group, '');
+        else
+            execute format(
+                'select game_id, player_name from public.%I where team = $1 and role = ''队长'' and ($2 = '''' or coalesce("group",'''') = $2) order by id limit 1',
+                p_season || '_player_stats'
+            ) into v_gid, v_pname using p_team, coalesce(p_group, '');
+        end if;
+        if v_uid is null and coalesce(v_gid, '') <> '' then
+            v_uid := public._resolve_player_uid(p_season, v_gid);
+        end if;
+        if v_uid is null and coalesce(v_pname, '') <> '' then
+            v_uid := public._resolve_player_uid(p_season, v_pname);
+        end if;
+        if v_uid is not null or coalesce(v_gid, v_pname, '') <> '' then
+            cap_uid := v_uid;
+            cap_label := coalesce(nullif(trim(v_pname), ''), nullif(trim(v_gid), ''), p_team || ' 队长');
+            return next;
+            return;
+        end if;
+    end if;
+end; $fn$;
+revoke all on function public._resolve_team_captain(text, text, text) from public, anon, authenticated;
+
+/* 发起人员异动申请（leave / join / transfer / swap） */
+create or replace function public.create_roster_change(
+    p_requester_id  bigint,
+    p_season        text,
+    p_group         text,
+    p_change_type   text,
+    p_player_a_gid  text,
+    p_to_team       text default '',
+    p_player_b_gid  text default '',
+    p_reason        text default '',
+    p_event_id      bigint default null,
+    p_session_token text default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+declare
+    v_season     text := lower(trim(coalesce(p_season, '')));
+    v_type       text := lower(trim(coalesce(p_change_type, '')));
+    v_gid_a      text := trim(coalesce(p_player_a_gid, ''));
+    v_gid_b      text := trim(coalesce(p_player_b_gid, ''));
+    v_to_team    text := trim(coalesce(p_to_team, ''));
+    v_group      text := trim(coalesce(p_group, ''));
+    v_reason     text := left(trim(coalesce(p_reason, '')), 300);
+    v_req        record;
+    v_srow       record;
+    v_is_admin   boolean := false;
+    v_is_org     boolean := false;
+    v_from_team  text := '';
+    v_group_a    text := '';
+    v_group_b    text := '';
+    v_team_b     text := '';
+    v_role_a     text := '';
+    v_role_b     text := '';
+    v_uid_a        bigint;
+    v_uid_b        bigint;
+    v_cap_from_uid bigint;
+    v_cap_from_lbl text;
+    v_cap_to_uid   bigint;
+    v_cap_to_lbl   text;
+    v_approvals    jsonb := '{}'::jsonb;
+    v_has_pend   boolean := false;
+    v_status     text;
+    v_now        text := to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+    v_id         bigint;
+    v_ev_id      bigint := p_event_id;
+    v_ev_status  text;
+    v_title      text;
+    v_body       text;
+    v_link       text;
+    v_slot_key   text;
+    v_slot_val   jsonb;
+    v_adm        record;
+    v_notified   bigint[] := array[]::bigint[];
+    v_target_uid bigint;
+begin
+    if not public._check_session(p_requester_id, p_session_token) then
+        return jsonb_build_object('error', '登录会话已失效，请重新登录');
+    end if;
+    if v_season !~ '^s[0-9]{1,3}$' or to_regclass('public.' || v_season || '_player_ids') is null then
+        return jsonb_build_object('error', '无效的赛季标识');
+    end if;
+    if v_type not in ('leave', 'join', 'transfer', 'swap') then
+        return jsonb_build_object('error', '不支持的申请类型');
+    end if;
+    if v_gid_a = '' then
+        return jsonb_build_object('error', '请选择需要调整的选手');
+    end if;
+
+    /* 顺手清理已超期的未决申请 */
+    update public.roster_change_requests
+       set status = 'expired', updated_at = now(), decided_at = now()
+     where status in ('awaiting_parties', 'awaiting_admin') and expires_at <= now();
+
+    select id, coalesce(nullif(trim(nickname), ''), username) as disp, role, temp_admin_until, banned, banned_until
+      into v_req from public.site_users where id = p_requester_id;
+    if not found then return jsonb_build_object('error', '账号不存在'); end if;
+    if coalesce(v_req.banned, false) and (v_req.banned_until is null or v_req.banned_until > now()) then
+        return jsonb_build_object('error', '账号已被封禁，无法发起申请');
+    end if;
+    v_is_admin := public._is_effective_admin(v_req.role, v_req.temp_admin_until);
+
+    if to_regclass('public.seasons') is not null then
+        select status, coalesce(transfer_locked, false) as transfer_locked
+          into v_srow from public.seasons where lower(season_key) = v_season limit 1;
+        if v_srow.status = 'archived' then
+            return jsonb_build_object('error', '该赛季已归档，禁止发起人员调整');
+        end if;
+        if coalesce(v_srow.transfer_locked, false) and not v_is_admin then
+            return jsonb_build_object('error', '当前赛季自助换队窗口已锁定，如有紧急情况请联系管理员');
+        end if;
+    end if;
+
+    if v_ev_id is not null then
+        select status, (organizer_id = p_requester_id) into v_ev_status, v_is_org
+          from public.events where id = v_ev_id;
+        if v_ev_status in ('finished', 'cancelled', 'deleted') then
+            return jsonb_build_object('error', '对应活动已结束或取消，无法发起换队');
+        end if;
+    end if;
+
+    /* 解析选手 A 当前队伍与组别 */
+    execute format('select coalesce(team,''''), coalesce("group",'''') from public.%I where name = $1 limit 1', v_season || '_player_ids')
+      into v_from_team, v_group_a using v_gid_a;
+    if v_from_team is null then v_from_team := ''; end if;
+    if v_group_a is null then v_group_a := ''; end if;
+    if v_group = '' then v_group := v_group_a; end if;
+
+    if to_regclass('public.' || v_season || '_player_stats') is not null then
+        execute format('select coalesce(role,'''') from public.%I where lower(trim(coalesce(game_id,''''))) = lower(trim($1)) or lower(trim(coalesce(player_name,''''))) = lower(trim($1)) limit 1', v_season || '_player_stats')
+          into v_role_a using v_gid_a;
+    end if;
+    if v_role_a = '队长' and v_type in ('leave', 'transfer', 'swap') then
+        return jsonb_build_object('error', v_gid_a || ' 当前是队长，请先在战队页完成「队长转让」后再申请离队/换队');
+    end if;
+
+    if v_type = 'leave' then
+        if v_from_team = '' then return jsonb_build_object('error', v_gid_a || ' 当前未加入任何队伍'); end if;
+        v_to_team := ''; v_gid_b := '';
+    elsif v_type = 'join' then
+        if v_from_team <> '' then return jsonb_build_object('error', v_gid_a || ' 已在「' || v_from_team || '」，请改用「单向换队」'); end if;
+        if v_to_team = '' then return jsonb_build_object('error', '请选择目标队伍'); end if;
+        v_gid_b := '';
+    elsif v_type = 'transfer' then
+        if v_from_team = '' then return jsonb_build_object('error', v_gid_a || ' 当前为自由人，请改用「申请入队」'); end if;
+        if v_to_team = '' or v_to_team = v_from_team then return jsonb_build_object('error', '请选择不同的目标队伍'); end if;
+        /* 默认仅允许同组自助换队 */
+        execute format('select coalesce("group",'''') from public.%I where team = $1 and coalesce("group",'''') <> '''' limit 1', v_season || '_player_ids')
+          into v_group_b using v_to_team;
+        if v_group_a <> '' and coalesce(v_group_b, '') <> '' and v_group_a <> v_group_b then
+            return jsonb_build_object('error', '默认仅支持同组换队（' || v_group_a || ' → ' || v_group_b || ' 跨组请由管理员在后台直接调整）');
+        end if;
+        v_gid_b := '';
+    elsif v_type = 'swap' then
+        if v_from_team = '' then return jsonb_build_object('error', v_gid_a || ' 当前未加入任何队伍，无法互换'); end if;
+        if v_gid_b = '' or lower(v_gid_b) = lower(v_gid_a) then return jsonb_build_object('error', '请选择要互换的对方选手'); end if;
+        execute format('select coalesce(team,''''), coalesce("group",'''') from public.%I where name = $1 limit 1', v_season || '_player_ids')
+          into v_team_b, v_group_b using v_gid_b;
+        if coalesce(v_team_b, '') = '' then return jsonb_build_object('error', '对方选手 ' || v_gid_b || ' 当前没有所属队伍'); end if;
+        if v_team_b = v_from_team then return jsonb_build_object('error', '两名选手已在同一支队伍'); end if;
+        if v_group_a <> '' and coalesce(v_group_b, '') <> '' and v_group_a <> v_group_b then
+            return jsonb_build_object('error', '默认仅支持同组选手互换（跨组请由管理员在后台直接调整）');
+        end if;
+        if to_regclass('public.' || v_season || '_player_stats') is not null then
+            execute format('select coalesce(role,'''') from public.%I where lower(trim(coalesce(game_id,''''))) = lower(trim($1)) or lower(trim(coalesce(player_name,''''))) = lower(trim($1)) limit 1', v_season || '_player_stats')
+              into v_role_b using v_gid_b;
+        end if;
+        if v_role_b = '队长' then
+            return jsonb_build_object('error', '对方选手 ' || v_gid_b || ' 当前是队长，请先转让队长后再互换');
+        end if;
+        v_to_team := v_team_b;
+    end if;
+
+    /* 互斥锁：同一选手同时只允许 1 条进行中的异动申请 */
+    if exists (
+        select 1 from public.roster_change_requests
+         where season = v_season
+           and status in ('awaiting_parties', 'awaiting_admin')
+           and (lower(player_a_gid) = lower(v_gid_a) or lower(player_b_gid) = lower(v_gid_a)
+                or (v_gid_b <> '' and (lower(player_a_gid) = lower(v_gid_b) or lower(player_b_gid) = lower(v_gid_b))))
+    ) then
+        return jsonb_build_object('error', '所选选手已有进行中的换队/离队申请，请先等待完成或撤回原申请');
+    end if;
+
+    /* 解析各方 user_id */
+    v_uid_a := public._resolve_player_uid(v_season, v_gid_a);
+    if v_type = 'swap' then v_uid_b := public._resolve_player_uid(v_season, v_gid_b); end if;
+    if v_from_team <> '' then
+        select cap_uid, cap_label into v_cap_from_uid, v_cap_from_lbl from public._resolve_team_captain(v_season, v_from_team, v_group) limit 1;
+    end if;
+    if v_to_team <> '' then
+        select cap_uid, cap_label into v_cap_to_uid, v_cap_to_lbl from public._resolve_team_captain(v_season, v_to_team, v_group) limit 1;
+    end if;
+
+    /* 发起权限：本人、原队队长、目标队队长、管理员/组织者 */
+    if not v_is_admin and not coalesce(v_is_org, false)
+       and p_requester_id is distinct from v_uid_a
+       and p_requester_id is distinct from v_uid_b
+       and p_requester_id is distinct from v_cap_from_uid
+       and p_requester_id is distinct from v_cap_to_uid then
+        return jsonb_build_object('error', '仅相关选手本人、双方队长或管理员可发起该申请');
+    end if;
+
+    /* 校验各必须确认方已绑定站内账号 */
+    if v_uid_a is null then
+        return jsonb_build_object('error', '选手「' || v_gid_a || '」尚未绑定站内账号（game_id），请让对方先登录绑定或联系管理员直调');
+    end if;
+    if v_type = 'swap' and v_uid_b is null then
+        return jsonb_build_object('error', '对方选手「' || v_gid_b || '」尚未绑定站内账号（game_id），请让对方先登录绑定或联系管理员直调');
+    end if;
+    if v_from_team <> '' and v_cap_from_uid is null then
+        return jsonb_build_object('error', '「' || v_from_team || '」尚未设置或绑定队长账号，请联系管理员在后台直接调整');
+    end if;
+    if v_to_team <> '' and v_cap_to_uid is null then
+        return jsonb_build_object('error', '「' || v_to_team || '」尚未设置或绑定队长账号，请联系管理员在后台直接调整');
+    end if;
+
+    /* 组装确认清单：发起人自动标记 approved */
+    v_approvals := jsonb_set(v_approvals, '{player_a}', jsonb_build_object(
+        'uid', v_uid_a, 'role', '选手', 'label', v_gid_a, 'required', true,
+        'status', case when v_uid_a = p_requester_id then 'approved' else 'pending' end,
+        'at', case when v_uid_a = p_requester_id then v_now else null end
+    ));
+    if v_type = 'swap' then
+        v_approvals := jsonb_set(v_approvals, '{player_b}', jsonb_build_object(
+            'uid', v_uid_b, 'role', '互换选手', 'label', v_gid_b, 'required', true,
+            'status', case when v_uid_b = p_requester_id then 'approved' else 'pending' end,
+            'at', case when v_uid_b = p_requester_id then v_now else null end
+        ));
+    end if;
+    if v_from_team <> '' then
+        v_approvals := jsonb_set(v_approvals, '{from_captain}', jsonb_build_object(
+            'uid', v_cap_from_uid, 'role', v_from_team || ' 队长', 'label', coalesce(v_cap_from_lbl, '队长'), 'required', true,
+            'status', case when v_cap_from_uid = p_requester_id then 'approved' else 'pending' end,
+            'at', case when v_cap_from_uid = p_requester_id then v_now else null end
+        ));
+    end if;
+    if v_to_team <> '' then
+        v_approvals := jsonb_set(v_approvals, '{to_captain}', jsonb_build_object(
+            'uid', v_cap_to_uid, 'role', v_to_team || ' 队长', 'label', coalesce(v_cap_to_lbl, '队长'), 'required', true,
+            'status', case when v_cap_to_uid = p_requester_id then 'approved' else 'pending' end,
+            'at', case when v_cap_to_uid = p_requester_id then v_now else null end
+        ));
+    end if;
+
+    select exists (
+        select 1 from jsonb_each(v_approvals) e where (e.value->>'status') = 'pending'
+    ) into v_has_pend;
+    v_status := case when v_has_pend then 'awaiting_parties' else 'awaiting_admin' end;
+
+    insert into public.roster_change_requests (
+        season, event_id, "group", change_type, requester_id, requester_name,
+        player_a_gid, player_a_uid, from_team, to_team, player_b_gid, player_b_uid,
+        from_captain_uid, to_captain_uid, approvals, status, reason
+    ) values (
+        v_season, v_ev_id, v_group, v_type, p_requester_id, v_req.disp,
+        v_gid_a, v_uid_a, v_from_team, v_to_team, v_gid_b, v_uid_b,
+        v_cap_from_uid, v_cap_to_uid, v_approvals, v_status, v_reason
+    ) returning id into v_id;
+
+    v_title := case v_type
+        when 'leave'    then '离队申请：' || v_gid_a || ' 退出 ' || v_from_team
+        when 'join'     then '入队申请：' || v_gid_a || ' 加入 ' || v_to_team
+        when 'transfer' then '换队申请：' || v_gid_a || '（' || v_from_team || ' → ' || v_to_team || '）'
+        else                 '互换申请：' || v_gid_a || '（' || v_from_team || '）↔ ' || v_gid_b || '（' || v_to_team || '）'
+    end;
+    v_body := '发起人：' || v_req.disp || case when v_reason <> '' then ' · 说明：' || v_reason else '' end;
+    v_link := 'team.html?season=' || v_season || '&name=' ||
+        replace(replace(replace(replace(replace(coalesce(nullif(v_from_team, ''), v_to_team), '%', '%25'), '&', '%26'), '#', '%23'), '?', '%3F'), '+', '%2B');
+
+    if v_status = 'awaiting_parties' then
+        for v_slot_key, v_slot_val in select key, value from jsonb_each(v_approvals) loop
+            if (v_slot_val->>'status') = 'pending' then
+                v_target_uid := nullif(v_slot_val->>'uid', '')::bigint;
+                if v_target_uid is not null and not (v_target_uid = any(v_notified)) then
+                    v_notified := array_append(v_notified, v_target_uid);
+                    insert into public.notifications (user_id, title, body, link)
+                    values (v_target_uid, '待确认 · ' || v_title, v_body || '（72小时内有效）', v_link);
+                end if;
+            end if;
+        end loop;
+    else
+        for v_adm in select id from public.site_users where role in ('admin', 'superadmin') loop
+            insert into public.notifications (user_id, title, body, link)
+            values (v_adm.id, '待终审 · ' || v_title, v_body, 'admin.html');
+        end loop;
+    end if;
+
+    insert into public.audit_log (actor_id, actor_role, action, target_type, target_id, detail)
+    values (p_requester_id, coalesce(v_req.role, 'member'), 'roster_change.create', 'roster_change', v_id::text,
+            jsonb_build_object('season', v_season, 'type', v_type, 'player_a', v_gid_a, 'player_b', v_gid_b, 'from', v_from_team, 'to', v_to_team));
+
+    return jsonb_build_object('ok', true, 'id', v_id, 'status', v_status);
+exception when others then
+    return jsonb_build_object('error', sqlerrm);
+end;
+$fn$;
+grant execute on function public.create_roster_change(bigint, text, text, text, text, text, text, text, bigint, text) to anon, authenticated, service_role;
+
+/* 相关方确认 / 拒绝 & 管理员终审（通过时原子更新花名册） */
+create or replace function public.decide_roster_change(
+    p_actor_id      bigint,
+    p_request_id    bigint,
+    p_decision      text,
+    p_note          text default '',
+    p_session_token text default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+declare
+    v_dec        text := lower(trim(coalesce(p_decision, '')));
+    v_note       text := left(trim(coalesce(p_note, '')), 300);
+    v_actor      record;
+    v_req        public.roster_change_requests%rowtype;
+    v_s_status   text;
+    v_is_admin   boolean := false;
+    v_is_org     boolean := false;
+    v_approvals  jsonb;
+    v_matched    boolean := false;
+    v_has_pend   boolean := false;
+    v_now        text := to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+    v_k          text;
+    v_v          jsonb;
+    v_title      text;
+    v_link       text;
+    v_uid        bigint;
+    v_party_uids bigint[] := array[]::bigint[];
+    v_adm        record;
+    v_cnt_from   integer;
+    v_warnings   text[] := array[]::text[];
+begin
+    if not public._check_session(p_actor_id, p_session_token) then
+        return jsonb_build_object('error', '登录会话已失效，请重新登录');
+    end if;
+    if v_dec not in ('approve', 'reject') then
+        return jsonb_build_object('error', '无效的审批动作');
+    end if;
+
+    select id, coalesce(nullif(trim(nickname), ''), username) as disp, role, temp_admin_until
+      into v_actor from public.site_users where id = p_actor_id;
+    if not found then return jsonb_build_object('error', '账号不存在'); end if;
+    v_is_admin := public._is_effective_admin(v_actor.role, v_actor.temp_admin_until);
+
+    select * into v_req from public.roster_change_requests where id = p_request_id for update;
+    if not found then return jsonb_build_object('error', '申请记录不存在'); end if;
+    if v_req.status not in ('awaiting_parties', 'awaiting_admin') then
+        return jsonb_build_object('error', '该申请已处理完毕（当前状态：' || v_req.status || '）');
+    end if;
+    if v_req.expires_at <= now() then
+        update public.roster_change_requests set status = 'expired', updated_at = now(), decided_at = now() where id = p_request_id;
+        return jsonb_build_object('error', '该申请已超过 72 小时自动过期，请重新发起');
+    end if;
+
+    if to_regclass('public.seasons') is not null then
+        select status into v_s_status from public.seasons where lower(season_key) = v_req.season limit 1;
+        if v_s_status = 'archived' then
+            return jsonb_build_object('error', '该赛季已归档，禁止修改花名册');
+        end if;
+    end if;
+
+    if v_req.event_id is not null then
+        select (organizer_id = p_actor_id) into v_is_org from public.events where id = v_req.event_id;
+    end if;
+
+    /* 收集全部关联账号用于发通知 */
+    foreach v_uid in array array[v_req.requester_id, v_req.player_a_uid, v_req.player_b_uid, v_req.from_captain_uid, v_req.to_captain_uid] loop
+        if v_uid is not null and v_uid <> p_actor_id and not (v_uid = any(v_party_uids)) then
+            v_party_uids := array_append(v_party_uids, v_uid);
+        end if;
+    end loop;
+
+    v_title := case v_req.change_type
+        when 'leave'    then v_req.player_a_gid || ' 退出 ' || v_req.from_team
+        when 'join'     then v_req.player_a_gid || ' 加入 ' || v_req.to_team
+        when 'transfer' then v_req.player_a_gid || '（' || v_req.from_team || ' → ' || v_req.to_team || '）'
+        else                 v_req.player_a_gid || ' ↔ ' || v_req.player_b_gid
+    end;
+    v_link := 'team.html?season=' || v_req.season || '&name=' ||
+        replace(replace(replace(replace(replace(coalesce(nullif(v_req.to_team, ''), v_req.from_team), '%', '%25'), '&', '%26'), '#', '%23'), '?', '%3F'), '+', '%2B');
+
+    if v_req.status = 'awaiting_parties' then
+        v_approvals := coalesce(v_req.approvals, '{}'::jsonb);
+        for v_k, v_v in select key, value from jsonb_each(v_approvals) loop
+            if (v_v->>'status') = 'pending' and nullif(v_v->>'uid', '')::bigint = p_actor_id then
+                v_matched := true;
+                v_approvals := jsonb_set(v_approvals, array[v_k, 'status'], to_jsonb(case when v_dec = 'approve' then 'approved' else 'rejected' end));
+                v_approvals := jsonb_set(v_approvals, array[v_k, 'at'], to_jsonb(v_now));
+            end if;
+        end loop;
+
+        if not v_matched then
+            if v_dec = 'reject' and (v_is_admin or coalesce(v_is_org, false)) then
+                v_matched := true;
+            else
+                return jsonb_build_object('error', '你不是当前待确认方，或你已完成表态');
+            end if;
+        end if;
+
+        if v_dec = 'reject' then
+            update public.roster_change_requests
+               set approvals = v_approvals, status = 'rejected', admin_note = v_note,
+                   decided_by = p_actor_id, decided_at = now(), updated_at = now()
+             where id = p_request_id;
+            foreach v_uid in array v_party_uids loop
+                insert into public.notifications (user_id, title, body, link)
+                values (v_uid, '已拒绝 · 异动申请 ' || v_title, v_actor.disp || ' 拒绝了该申请' || case when v_note <> '' then '：' || v_note else '' end, v_link);
+            end loop;
+            insert into public.audit_log (actor_id, actor_role, action, target_type, target_id, detail)
+            values (p_actor_id, coalesce(v_actor.role, 'member'), 'roster_change.reject', 'roster_change', p_request_id::text, jsonb_build_object('note', v_note));
+            return jsonb_build_object('ok', true, 'status', 'rejected');
+        end if;
+
+        select exists (select 1 from jsonb_each(v_approvals) e where (e.value->>'status') = 'pending') into v_has_pend;
+        if v_has_pend then
+            update public.roster_change_requests
+               set approvals = v_approvals, updated_at = now()
+             where id = p_request_id;
+            insert into public.audit_log (actor_id, actor_role, action, target_type, target_id, detail)
+            values (p_actor_id, coalesce(v_actor.role, 'member'), 'roster_change.party_ok', 'roster_change', p_request_id::text, '{}'::jsonb);
+            return jsonb_build_object('ok', true, 'status', 'awaiting_parties');
+        else
+            update public.roster_change_requests
+               set approvals = v_approvals, status = 'awaiting_admin', updated_at = now()
+             where id = p_request_id;
+            for v_adm in
+                select id from public.site_users where role in ('admin', 'superadmin')
+                union
+                select organizer_id from public.events where id = v_req.event_id and organizer_id is not null
+            loop
+                insert into public.notifications (user_id, title, body, link)
+                values (v_adm.id, '待终审 · ' || v_title, '相关队员与队长已全部同意，请管理员终审。', 'admin.html');
+            end loop;
+            insert into public.audit_log (actor_id, actor_role, action, target_type, target_id, detail)
+            values (p_actor_id, coalesce(v_actor.role, 'member'), 'roster_change.ready_admin', 'roster_change', p_request_id::text, '{}'::jsonb);
+            return jsonb_build_object('ok', true, 'status', 'awaiting_admin');
+        end if;
+    end if;
+
+    /* 阶段二：awaiting_admin（仅管理员 / 对应活动组织者可终审） */
+    if not v_is_admin and not coalesce(v_is_org, false) then
+        return jsonb_build_object('error', '各方已同意，当前仅管理员或活动组织者可终审');
+    end if;
+
+    if v_dec = 'reject' then
+        update public.roster_change_requests
+           set status = 'rejected', admin_note = v_note, decided_by = p_actor_id, decided_at = now(), updated_at = now()
+         where id = p_request_id;
+        foreach v_uid in array v_party_uids loop
+            insert into public.notifications (user_id, title, body, link)
+            values (v_uid, '终审驳回 · ' || v_title, '管理员 ' || v_actor.disp || ' 驳回了该申请' || case when v_note <> '' then '：' || v_note else '' end, v_link);
+        end loop;
+        insert into public.audit_log (actor_id, actor_role, action, target_type, target_id, detail)
+        values (p_actor_id, coalesce(v_actor.role, 'member'), 'roster_change.reject', 'roster_change', p_request_id::text, jsonb_build_object('stage', 'admin', 'note', v_note));
+        return jsonb_build_object('ok', true, 'status', 'rejected');
+    end if;
+
+    /* 原子生效：更新 *_player_ids、*_player_stats 及对应 event_registrations（历史 *_matches 保持原样） */
+    if v_req.change_type = 'leave' then
+        execute format('update public.%I set team = '''' where name = $1', v_req.season || '_player_ids') using v_req.player_a_gid;
+        if to_regclass('public.' || v_req.season || '_player_stats') is not null then
+            execute format('update public.%I set team = '''', role = ''队员'' where lower(trim(coalesce(game_id,''''))) = lower(trim($1)) or lower(trim(coalesce(player_name,''''))) = lower(trim($1))', v_req.season || '_player_stats') using v_req.player_a_gid;
+        end if;
+    elsif v_req.change_type in ('join', 'transfer') then
+        execute format('update public.%I set team = $2 where name = $1', v_req.season || '_player_ids') using v_req.player_a_gid, v_req.to_team;
+        if to_regclass('public.' || v_req.season || '_player_stats') is not null then
+            execute format('update public.%I set team = $2, role = ''队员'' where lower(trim(coalesce(game_id,''''))) = lower(trim($1)) or lower(trim(coalesce(player_name,''''))) = lower(trim($1))', v_req.season || '_player_stats') using v_req.player_a_gid, v_req.to_team;
+        end if;
+    elsif v_req.change_type = 'swap' then
+        execute format('update public.%I set team = $2 where name = $1', v_req.season || '_player_ids') using v_req.player_a_gid, v_req.to_team;
+        execute format('update public.%I set team = $2 where name = $1', v_req.season || '_player_ids') using v_req.player_b_gid, v_req.from_team;
+        if to_regclass('public.' || v_req.season || '_player_stats') is not null then
+            execute format('update public.%I set team = $2, role = ''队员'' where lower(trim(coalesce(game_id,''''))) = lower(trim($1)) or lower(trim(coalesce(player_name,''''))) = lower(trim($1))', v_req.season || '_player_stats') using v_req.player_a_gid, v_req.to_team;
+            execute format('update public.%I set team = $2, role = ''队员'' where lower(trim(coalesce(game_id,''''))) = lower(trim($1)) or lower(trim(coalesce(player_name,''''))) = lower(trim($1))', v_req.season || '_player_stats') using v_req.player_b_gid, v_req.from_team;
+        end if;
+    end if;
+
+    if v_req.event_id is not null and to_regclass('public.event_registrations') is not null then
+        if v_req.player_a_uid is not null then
+            update public.event_registrations set team_name = v_req.to_team
+             where event_id = v_req.event_id and user_id = v_req.player_a_uid and status in ('pending', 'approved');
+        end if;
+        if v_req.change_type = 'swap' and v_req.player_b_uid is not null then
+            update public.event_registrations set team_name = v_req.from_team
+             where event_id = v_req.event_id and user_id = v_req.player_b_uid and status in ('pending', 'approved');
+        end if;
+    end if;
+
+    if v_req.from_team <> '' then
+        execute format('select count(*) from public.%I where team = $1', v_req.season || '_player_ids') into v_cnt_from using v_req.from_team;
+        if v_cnt_from < 5 then
+            v_warnings := array_append(v_warnings, v_req.from_team || ' 当前仅剩 ' || v_cnt_from || ' 人（不足 5 人）');
+        end if;
+    end if;
+
+    update public.roster_change_requests
+       set status = 'approved', admin_note = v_note, decided_by = p_actor_id, decided_at = now(), updated_at = now()
+     where id = p_request_id;
+
+    foreach v_uid in array v_party_uids loop
+        insert into public.notifications (user_id, title, body, link)
+        values (v_uid, '已生效 · ' || v_title, '管理员 ' || v_actor.disp || ' 已终审通过，花名册已同步更新。', v_link);
+    end loop;
+
+    insert into public.audit_log (actor_id, actor_role, action, target_type, target_id, detail)
+    values (p_actor_id, coalesce(v_actor.role, 'member'), 'roster_change.approve', 'roster_change', p_request_id::text,
+            jsonb_build_object('season', v_req.season, 'type', v_req.change_type, 'player_a', v_req.player_a_gid, 'player_b', v_req.player_b_gid, 'from', v_req.from_team, 'to', v_req.to_team, 'note', v_note));
+
+    return jsonb_build_object('ok', true, 'status', 'approved', 'warnings', to_jsonb(v_warnings));
+exception when others then
+    return jsonb_build_object('error', sqlerrm);
+end;
+$fn$;
+grant execute on function public.decide_roster_change(bigint, bigint, text, text, text) to anon, authenticated, service_role;
+
+/* 发起人 / 管理员撤回未决申请 */
+create or replace function public.cancel_roster_change(
+    p_actor_id      bigint,
+    p_request_id    bigint,
+    p_session_token text default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+declare
+    v_actor    record;
+    v_req      public.roster_change_requests%rowtype;
+    v_is_admin boolean := false;
+begin
+    if not public._check_session(p_actor_id, p_session_token) then
+        return jsonb_build_object('error', '登录会话已失效，请重新登录');
+    end if;
+    select id, role, temp_admin_until into v_actor from public.site_users where id = p_actor_id;
+    v_is_admin := public._is_effective_admin(v_actor.role, v_actor.temp_admin_until);
+    select * into v_req from public.roster_change_requests where id = p_request_id for update;
+    if not found then return jsonb_build_object('error', '申请不存在'); end if;
+    if v_req.status not in ('awaiting_parties', 'awaiting_admin') then
+        return jsonb_build_object('error', '该申请已结束，无法撤回');
+    end if;
+    if v_req.requester_id <> p_actor_id and not v_is_admin then
+        return jsonb_build_object('error', '仅发起人或管理员可撤回申请');
+    end if;
+    update public.roster_change_requests
+       set status = 'cancelled', decided_by = p_actor_id, decided_at = now(), updated_at = now()
+     where id = p_request_id;
+    insert into public.audit_log (actor_id, actor_role, action, target_type, target_id, detail)
+    values (p_actor_id, coalesce(v_actor.role, 'member'), 'roster_change.cancel', 'roster_change', p_request_id::text, '{}'::jsonb);
+    return jsonb_build_object('ok', true, 'status', 'cancelled');
+end;
+$fn$;
+grant execute on function public.cancel_roster_change(bigint, bigint, text) to anon, authenticated, service_role;
+
+/* 管理员兜底应急直调（失联 / 未绑号 / 跨组 / 赛前紧急替补；强制填原因并写审计） */
+create or replace function public.admin_direct_roster_update(
+    p_operator_id   bigint,
+    p_season        text,
+    p_player_gid    text,
+    p_new_team      text,
+    p_new_group     text default null,
+    p_new_role      text default null,
+    p_reason        text default '',
+    p_session_token text default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+declare
+    v_season   text := lower(trim(coalesce(p_season, '')));
+    v_gid      text := trim(coalesce(p_player_gid, ''));
+    v_team     text := trim(coalesce(p_new_team, ''));
+    v_group    text := nullif(trim(coalesce(p_new_group, '')), '');
+    v_role     text := nullif(trim(coalesce(p_new_role, '')), '');
+    v_reason   text := left(trim(coalesce(p_reason, '')), 300);
+    v_op_role  text;
+    v_op_until timestamptz;
+    v_s_status text;
+    v_old_team text;
+begin
+    if not public._check_session(p_operator_id, p_session_token) then
+        return jsonb_build_object('error', '会话无效或已过期，请重新登录');
+    end if;
+    select role, temp_admin_until into v_op_role, v_op_until from public.site_users where id = p_operator_id;
+    if not public._is_effective_admin(v_op_role, v_op_until) then
+        return jsonb_build_object('error', '仅管理员可执行花名册应急直调');
+    end if;
+    if v_season !~ '^s[0-9]{1,3}$' or to_regclass('public.' || v_season || '_player_ids') is null then
+        return jsonb_build_object('error', '无效的赛季标识');
+    end if;
+    if v_gid = '' then return jsonb_build_object('error', '选手游戏 ID 不能为空'); end if;
+    if v_reason = '' then return jsonb_build_object('error', '应急直调必须填写原因以便审计追溯'); end if;
+    if v_role is not null and v_role not in ('队长', '队员', '选手', '替补') then
+        return jsonb_build_object('error', '身份仅支持：队长 / 队员 / 选手 / 替补');
+    end if;
+    if to_regclass('public.seasons') is not null then
+        select status into v_s_status from public.seasons where lower(season_key) = v_season limit 1;
+        if v_s_status = 'archived' then return jsonb_build_object('error', '归档赛季不可修改'); end if;
+    end if;
+
+    execute format('select team from public.%I where name = $1 limit 1', v_season || '_player_ids') into v_old_team using v_gid;
+    if v_old_team is null then
+        execute format(
+            'insert into public.%I (name, team, "group") values ($1, $2, coalesce($3, '''')) on conflict (name) do update set team = excluded.team, "group" = coalesce($3, public.%I."group")',
+            v_season || '_player_ids', v_season || '_player_ids'
+        ) using v_gid, v_team, v_group;
+    else
+        execute format(
+            'update public.%I set team = $2, "group" = coalesce($3, "group") where name = $1',
+            v_season || '_player_ids'
+        ) using v_gid, v_team, v_group;
+    end if;
+
+    if to_regclass('public.' || v_season || '_player_stats') is not null then
+        execute format(
+            'update public.%I set team = $2, "group" = coalesce($3, "group"), role = coalesce($4, case when $2 = '''' then ''队员'' else role end) where lower(trim(coalesce(game_id,''''))) = lower(trim($1)) or lower(trim(coalesce(player_name,''''))) = lower(trim($1))',
+            v_season || '_player_stats'
+        ) using v_gid, v_team, v_group, v_role;
+    end if;
+
+    insert into public.audit_log (actor_id, actor_role, action, target_type, target_id, detail)
+    values (p_operator_id, coalesce(v_op_role, 'admin'), 'roster.admin_direct', 'player', v_gid,
+            jsonb_build_object('season', v_season, 'old_team', coalesce(v_old_team, ''), 'new_team', v_team, 'group', v_group, 'role', v_role, 'reason', v_reason));
+    return jsonb_build_object('ok', true);
+exception when others then
+    return jsonb_build_object('error', sqlerrm);
+end;
+$fn$;
+grant execute on function public.admin_direct_roster_update(bigint, text, text, text, text, text, text, text) to anon, authenticated, service_role;
+
+/* 管理员一键开关赛季自助换队窗口 */
+create or replace function public.set_season_transfer_lock(
+    p_operator_id   bigint,
+    p_season        text,
+    p_locked        boolean,
+    p_session_token text default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $fn$
+declare v_role text; v_until timestamptz; v_sk text := lower(trim(coalesce(p_season, '')));
+begin
+    if not public._check_session(p_operator_id, p_session_token) then
+        return jsonb_build_object('error', '会话无效或已过期，请重新登录');
+    end if;
+    select role, temp_admin_until into v_role, v_until from public.site_users where id = p_operator_id;
+    if not public._is_effective_admin(v_role, v_until) then
+        return jsonb_build_object('error', '仅管理员可切换换队窗口状态');
+    end if;
+    update public.seasons set transfer_locked = coalesce(p_locked, false) where lower(season_key) = v_sk;
+    insert into public.audit_log (actor_id, actor_role, action, target_type, target_id, detail)
+    values (p_operator_id, coalesce(v_role, 'admin'),
+            case when coalesce(p_locked, false) then 'season.transfer_lock' else 'season.transfer_unlock' end,
+            'season', v_sk, '{}'::jsonb);
+    return jsonb_build_object('ok', true, 'transfer_locked', coalesce(p_locked, false));
+end;
+$fn$;
+grant execute on function public.set_season_transfer_lock(bigint, text, boolean, text) to anon, authenticated, service_role;
+
 -- =====================================================================
 -- install.sql 完成 ✓  新库接下来可执行 seed.sql（仅测试环境）。
 -- =====================================================================

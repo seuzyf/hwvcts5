@@ -248,6 +248,56 @@ console.log('\n[SQL & 契约] P0 / SEC 关键不变量');
   ok('非破坏性迁移脚本 001（Supabase Auth）与 002（去分表规范化）存在',
     fs.existsSync(path.join(ROOT, 'supabase/migrations/001_supabase_auth_rls.sql')) &&
     fs.existsSync(path.join(ROOT, 'supabase/migrations/002_normalize_seasons_and_stats.sql')));
+
+  /* Roster-change multi-party workflow (§5.11) + manage.html declutter */
+  const teamHtml = read('team.html');
+  const adminHtml = read('admin.html');
+  const mgrHtml = read('manage.html');
+  ok('install.sql §5.11 定义 roster_change_requests 与 5 个 SECURITY DEFINER RPC',
+    /create table if not exists public\.roster_change_requests/.test(sql) &&
+    /add column if not exists transfer_locked boolean/.test(sql) &&
+    /revoke insert, update, delete on public\.roster_change_requests from anon, authenticated/.test(sql) &&
+    /create or replace function public\.create_roster_change/.test(sql) &&
+    /create or replace function public\.decide_roster_change/.test(sql) &&
+    /create or replace function public\.cancel_roster_change/.test(sql) &&
+    /create or replace function public\.admin_direct_roster_update/.test(sql) &&
+    /create or replace function public\.set_season_transfer_lock/.test(sql));
+  ok('install.sql §5.11 辅助函数兼容无 user_id 列的赛季表并处理特殊字符链接',
+    /create or replace function public\._resolve_player_uid/.test(sql) &&
+    /create or replace function public\._resolve_team_captain/.test(sql) &&
+    /column_name = 'user_id'/.test(sql) &&
+    /replace\(.*'%26'\)/.test(sql));
+  ok('install.sql 的 $$ 与 $fn$ 定界符成对闭合',
+    ((sql.match(/\$\$/g) || []).length % 2 === 0) &&
+    ((sql.match(/\$fn\$/g) || []).length % 2 === 0));
+  ok('manage.html 已精简为赛果录入：折叠元信息、图签切换与「⋯ 更多」菜单',
+    /class="ed-meta-fold"/.test(mgrHtml) &&
+    /data-map-tabs/.test(mgrHtml) &&
+    /class="map-more"/.test(mgrHtml) &&
+    /data-tab="ids-tab" hidden/.test(mgrHtml));
+  ok('team.html 支持 ?name=/?team= 及四模式异动审批与队长转让',
+    /params\.get\('name'\)\s*\|\|\s*params\.get\('team'\)/.test(teamHtml) &&
+    /id="tm-rcr-modal"/.test(teamHtml) &&
+    /create_roster_change/.test(teamHtml) &&
+    /decide_roster_change/.test(teamHtml) &&
+    /cancel_roster_change/.test(teamHtml) &&
+    /team_transfer_requests/.test(teamHtml) &&
+    !/window\.prompt\s*\(/.test(teamHtml));
+  ok('admin.html 包含人员异动终审队列、转会窗锁与应急直调兜底',
+    /id="roster-req-card"/.test(adminHtml) &&
+    /set_season_transfer_lock/.test(adminHtml) &&
+    /admin_direct_roster_update/.test(adminHtml) &&
+    /decide_roster_change/.test(adminHtml) &&
+    /cancel_roster_change/.test(adminHtml) &&
+    /data-rcr-tab="awaiting_admin"/.test(adminHtml) &&
+    /data-rcr-tab="awaiting_parties"/.test(adminHtml));
+  ok('layout.js 审计文案含异动动作且快速搜索查询正确的 events 字段与战队链接',
+    /'roster_change\.create'/.test(layoutJs) &&
+    /'roster_change\.approve'/.test(layoutJs) &&
+    /'roster\.admin_direct'/.test(layoutJs) &&
+    /'season\.transfer_lock'/.test(layoutJs) &&
+    /from\('events'\)\.select\('id, title, code, season, status'\)/.test(layoutJs) &&
+    /team\.html\?season=s6&name=/.test(layoutJs));
 }
 
 setTimeout(() => {

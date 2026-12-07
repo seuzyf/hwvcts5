@@ -1723,6 +1723,10 @@
     'season.archive': '归档赛季', 'season.unarchive': '恢复赛季', 'season.current': '设为当前赛季',
     'bet.group_lock': '锁定竞猜组别', 'bet.group_unlock': '解锁竞猜组别',
     'registration.edit': '修改报名', 'team.rename': '队伍改名', 'team.transfer': '队长转让',
+    'roster_change.create': '发起人员异动', 'roster_change.party_ok': '异动单方确认',
+    'roster_change.ready_admin': '异动待终审', 'roster_change.approve': '异动终审通过',
+    'roster_change.reject': '异动驳回/拒绝', 'roster_change.cancel': '撤回异动申请',
+    'roster.admin_direct': '管理员直调花名册', 'season.transfer_lock': '锁定换队窗口', 'season.transfer_unlock': '开放换队窗口',
     'comment.hide': '隐藏评论', 'comment.restore': '恢复评论', 'import.create': 'CSV导入赛果', 'import.undo': '撤销CSV导入'
   };
 
@@ -2478,19 +2482,19 @@
     var client = supa();
     if (!client) return Promise.resolve(_qsStatic.slice());
     return Promise.all([
-      client.from('events').select('id, name, short_name, season_key, status').order('id', { ascending: false }).limit(30).then(function (r) { return (r && r.data) || []; }, function () { return []; }),
+      client.from('events').select('id, title, code, season, status').order('id', { ascending: false }).limit(30).then(function (r) { return (r && r.data) || []; }, function () { return []; }),
       client.from('s6_player_ids').select('name, team, "group"').limit(300).then(function (r) { return (r && r.data) || []; }, function () { return []; }),
       client.from('reg_profiles').select('real_name, game_id').limit(300).then(function (r) { return (r && r.data) || []; }, function () { return []; })
     ]).then(function (arr) {
       var items = _qsStatic.slice();
       var seenTeam = {}, seenPlayer = {};
       arr[0].forEach(function (ev) {
-        items.push({ kind: '活动', title: ev.name || ev.short_name || ('活动 #' + ev.id), sub: (ev.season_key || '').toUpperCase(), href: 'events.html?open=' + ev.id });
+        items.push({ kind: '活动', title: ev.title || ev.code || ('活动 #' + ev.id), sub: (ev.season || '').toUpperCase(), href: 'events.html?open=' + ev.id });
       });
       arr[1].forEach(function (p) {
         if (p.team && !seenTeam[p.team]) {
           seenTeam[p.team] = 1;
-          items.push({ kind: '队伍', title: p.team, sub: (p.group ? p.group + ' · ' : '') + 'S6 战队', href: 'team.html?season=s6&team=' + encodeURIComponent(p.team) + (p.group ? '&group=' + encodeURIComponent(p.group) : '') });
+          items.push({ kind: '队伍', title: p.team, sub: (p.group ? p.group + ' · ' : '') + 'S6 战队', href: 'team.html?season=s6&name=' + encodeURIComponent(p.team) });
         }
         if (p.name && !seenPlayer[p.name.toLowerCase()]) {
           seenPlayer[p.name.toLowerCase()] = 1;
