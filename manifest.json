@@ -1,0 +1,18 @@
+{
+  "name": "HWVCTS 无畏契约赛事中心",
+  "short_name": "HWVCTS",
+  "description": "HWVCTS 无畏契约社区联赛：赛事活动、在线报名、分队抽签、地图 BP、赛程战绩、数据统计与积分竞猜。",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b0d10",
+  "theme_color": "#ff4655",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

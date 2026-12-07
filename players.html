@@ -4,6 +4,12 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>数据中心 · HWVCTS</title>
+  <meta name="description" content="HWVCTS 全部选手档案检索与历届赛事数据入口。">
+  <meta property="og:title" content="数据中心 · HWVCTS">
+  <meta property="og:description" content="HWVCTS 全部选手档案检索与历届赛事数据入口。">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#ff4655">
+  <link rel="manifest" href="manifest.json">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
@@ -231,7 +237,7 @@
           assists: agg.assists || 0,
           kd: kd,
           kda: kda,
-          acs: agg.acsN > 0 ? agg.acsSum / agg.acsN : 0,
+          acs: agg.acsRounds > 0 ? (agg.acsWSum / agg.acsRounds) : (agg.acsN > 0 ? agg.acsSum / agg.acsN : 0),
           reg: !!(regGids[g] || (name && regNames[name])),
           banned: !!banGids[g]
         };
@@ -246,7 +252,7 @@
           : '<tr><td colspan="14">' + HWLayout.loader({ inline: true, label: '正在加载选手' }) + '</td></tr>';
         empty.hidden = true;
 
-        var prefixes = state.season ? [state.season] : ['s6', 's5'];
+        var prefixes = state.season ? [HWLayout.validSeasonKey(state.season)] : (await HWLayout.getSeasonKeys());
         var r = null;
         try {
           var sb = HWAuth.getClient();
@@ -254,7 +260,7 @@
           prefixes.forEach(function (p) {
             calls.push(sb.from(p + '_matches').select('*'));
             calls.push(sb.from(p + '_player_ids').select('name, id, team, "group"'));
-            calls.push(sb.from(p + '_player_stats').select('game_id, role'));
+            calls.push(sb.from(p + '_player_stats').select('player_name, game_id, role'));
           });
           r = await Promise.all(calls);
         } catch (e) { r = null; }
@@ -267,9 +273,12 @@
           if (r[base + 2] && !r[base + 2].error) stats = stats.concat(r[base + 2].data || []);
         });
 
-        /* 待确认结果不计入统计（result_status='pending' 的对阵整场剔除；列未就绪跳过） */
+        /* 待确认 / 已驳回结果不计入统计（BIZ-10） */
         try {
-          var schCalls = prefixes.map(function (p) { return sb.from(p + '_match_schedule').select('"group", team_a, team_b, match_date, result_status').eq('result_status', 'pending'); });
+          var schCalls = prefixes.map(function (p) {
+            return sb.from(p + '_match_schedule').select('"group", team_a, team_b, match_date, result_status')
+              .in('result_status', ['pending', 'rejected']);
+          });
           var schRes = await Promise.all(schCalls);
           var pendingKeys = {};
           (schRes || []).forEach(function (r) {
@@ -309,11 +318,15 @@
               var gid = m[tk + '_player' + i + '_id'];
               var ds = m[tk + '_player' + i + '_data'];
               if (!gid || !ds) continue;
-              var st = String(ds).split('/').map(Number);
-              if (st.length !== 4 || st.some(isNaN)) continue;
-              var row = byId[gid] || (byId[gid] = { matches: 0, kills: 0, deaths: 0, assists: 0, acsSum: 0, acsN: 0, rounds: 0, groups: {}, teams: {} });
+              var pd = HWLayout.parsePlayerData(ds);
+              if (!pd) continue;
+              var st = [pd.acs, pd.k, pd.d, pd.a];
+              var row = byId[gid] || (byId[gid] = { matches: 0, kills: 0, deaths: 0, assists: 0, acsSum: 0, acsN: 0, acsWSum: 0, acsRounds: 0, rounds: 0, groups: {}, teams: {} });
               row.matches++;
-              if (st[0] > 0) { row.acsSum += st[0]; row.acsN++; }
+              if (st[0] > 0) {
+                row.acsSum += st[0]; row.acsN++;
+                if (rounds > 0) { row.acsWSum += st[0] * rounds; row.acsRounds += rounds; }
+              }
               row.kills += st[1];
               row.deaths += st[2];
               row.assists += st[3];
@@ -327,24 +340,56 @@
 
         var gameIdByRowKey = {};   /* 表里显示的游戏 ID（TESTER#001），不是数据库主键 */
         var roleByGid = {};
+        var roleByName = {};
         stats.forEach(function (s) {
-          if (!s.game_id) return;
-          roleByGid[String(s.game_id)] = s.role || '';
-          if (s.player_name) gameIdByRowKey[String(s.player_name)] = String(s.game_id);
+          if (!s) return;
+          if (s.game_id) roleByGid[String(s.game_id)] = s.role || '';
+          if (s.player_name) {
+            if (s.role) roleByName[String(s.player_name)] = s.role;
+            if (s.game_id) gameIdByRowKey[String(s.player_name)] = String(s.game_id);
+          }
         });
 
-        var rows = [], seen = {};
+        var rows = [], seen = {}, seenName = {};
         roster.forEach(function (p) {
           var gid = String(p.id == null ? '' : p.id);
-          if (!gid) return;
+          if (!gid || seen[gid]) return;
+          var nmKey = p.name ? String(p.name).trim() : '';
+          /* BIZ-10：「全部赛季」跨赛季老选手按 id / 姓名去重，避免重复渲染两行 */
+          if (!state.season && nmKey && seenName[nmKey]) {
+            seen[gid] = true;
+            var prev = seenName[nmKey];
+            var extra = byId[gid];
+            if (extra) {
+              prev._agg.matches += extra.matches;
+              prev._agg.kills += extra.kills;
+              prev._agg.deaths += extra.deaths;
+              prev._agg.assists += extra.assists;
+              prev._agg.acsSum += extra.acsSum;
+              prev._agg.acsN += extra.acsN;
+              prev._agg.acsWSum += extra.acsWSum;
+              prev._agg.acsRounds += extra.acsRounds;
+              prev._agg.rounds += extra.rounds;
+              var updated = mkRow(prev.gid, prev.name, prev.group, prev.team, prev._agg, prev.gidLabel);
+              updated._agg = prev._agg;
+              Object.assign(prev, updated);
+            }
+            return;
+          }
           /* 赛事筛选：只显示 报名该赛事 ∪ 该赛事有出场 的选手 */
           if (state.event) {
             var inScope = !!(regGids[gid] || (p.name && regNames[p.name]) || byId[gid]);
             if (!inScope) return;
           }
           seen[gid] = true;
-          var agg = byId[gid] || { matches: 0, kills: 0, deaths: 0, assists: 0, acsSum: 0, acsN: 0, rounds: 0, groups: {}, teams: {} };
-          rows.push(mkRow(gid, p.name, p.group, p.team, agg, gameIdByRowKey[String(p.name || '')]));
+          var aggSrc = byId[gid];
+          var agg = aggSrc
+            ? Object.assign({}, aggSrc)
+            : { matches: 0, kills: 0, deaths: 0, assists: 0, acsSum: 0, acsN: 0, acsWSum: 0, acsRounds: 0, rounds: 0, groups: {}, teams: {} };
+          var rowObj = mkRow(gid, p.name, p.group, p.team, agg, gameIdByRowKey[String(p.name || '')]);
+          rowObj._agg = agg;
+          if (!state.season && nmKey) seenName[nmKey] = rowObj;
+          rows.push(rowObj);
         });
         Object.keys(byId).forEach(function (gid) {
           if (seen[gid]) return;
@@ -357,7 +402,9 @@
           seen[rr.gid] = true;
           rows.push(mkRow(rr.gid, rr.name, '', '', { matches: 0, kills: 0, deaths: 0, assists: 0, acsSum: 0, acsN: 0, rounds: 0, groups: {}, teams: {} }));
         });
-        rows.forEach(function (row) { row.role = roleByGid[row.gid] || ''; });
+        rows.forEach(function (row) {
+          row.role = roleByName[row.name] || roleByGid[row.gidLabel] || roleByGid[row.gid] || '';
+        });
 
         state.rows = rows;
         render();
@@ -367,7 +414,8 @@
         var q = state.q.trim().toLowerCase();
         var rows = state.rows.filter(function (r) {
           if (!q) return true;
-          return (r.gid || '').toLowerCase().indexOf(q) !== -1
+          return (r.gidLabel || '').toLowerCase().indexOf(q) !== -1
+            || (r.gid || '').toLowerCase().indexOf(q) !== -1
             || (r.name || '').toLowerCase().indexOf(q) !== -1
             || (r.group || '').toLowerCase().indexOf(q) !== -1;
         });

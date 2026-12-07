@@ -4,6 +4,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>HWVCTS — 主页</title>
+  <meta name="description" content="HWVCTS 社区联赛官网：赛程战绩、选手生涯数据、在线分队、地图 BP 与积分竞猜。">
+  <meta property="og:title" content="HWVCTS 无畏契约赛事中心">
+  <meta property="og:description" content="HWVCTS 社区联赛官网：赛程战绩、选手生涯数据、在线分队、地图 BP 与积分竞猜。">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#ff4655">
+  <link rel="manifest" href="manifest.json">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -220,41 +226,7 @@
         }
 
         function loadBalanceDerived(userId) {
-            var sb = HWAuth.getClient();
-            return Promise.all([
-                sb.from('s6_bet_bets').select('*'),
-                sb.from('s6_match_schedule').select('id, team_a, team_b, score_a, score_b')
-            ]).then(function (rs) {
-                if (rs.some(function (r) { return r.error; })) return null;
-                var bets = rs[0].data || [];
-                var matchMap = {};
-                (rs[1].data || []).forEach(function (m) { matchMap[m.id] = m; });
-
-                var pools = {};
-                bets.forEach(function (b) {
-                    if (!pools[b.match_id]) pools[b.match_id] = { a: 0, b: 0 };
-                    var m = matchMap[b.match_id];
-                    if (!m) return;
-                    if (b.predicted_winner === m.team_a) pools[b.match_id].a += b.amount;
-                    else pools[b.match_id].b += b.amount;
-                });
-
-                var staked = 0, winnings = 0;
-                bets.filter(function (b) { return b.user_id === userId; }).forEach(function (b) {
-                    staked += b.amount;
-                    var m = matchMap[b.match_id];
-                    if (m && m.score_a != null && m.score_b != null && m.score_a !== m.score_b) {
-                        var winner = m.score_a > m.score_b ? m.team_a : m.team_b;
-                        if (b.predicted_winner === winner) {
-                            var pool = pools[b.match_id];
-                            var winnerPool = winner === m.team_a ? 100 + pool.a : 100 + pool.b;
-                            var loserPool = winner === m.team_a ? 100 + pool.b : 100 + pool.a;
-                            winnings += b.amount + Math.ceil((b.amount / winnerPool) * loserPool);
-                        }
-                    }
-                });
-                return Math.round(100 - staked + winnings);
-            }).catch(function () { return null; });
+            return HWLayout.recalcBalanceClient(userId);
         }
 
         /* ---------- Dashboard ---------- */
@@ -410,33 +382,43 @@
             var sb = HWAuth.getClient();
             var d0 = new Date(); d0.setHours(0, 0, 0, 0);
             var d2 = new Date(d0); d2.setDate(d2.getDate() + 2);
-            return Promise.all([
-                sb.from('events').select('id, title, status, start_time, end_time, reg_deadline')
-                    .in('status', ['registration', 'closed', 'ongoing']),
-                sb.from('s6_match_schedule').select('id, team_a, team_b, match_date, group').not('match_date', 'is', null),
-                sb.from('s5_match_schedule').select('id, team_a, team_b, match_date, group').not('match_date', 'is', null),
-                sb.from('s6_betting_groups').select('group_name, is_locked')
-            ]).then(function (rs) {
-                var inRange = function (v) {
-                    if (!v) return false;
-                    var t = new Date(v).getTime();
-                    return !isNaN(t) && t >= d0.getTime() && t < d2.getTime();
-                };
-                var evs = ((rs[0] && !rs[0].error && rs[0].data) || []).filter(function (e) {
-                    var ph = HWLayout.evState(e).phase;
-                    if (ph === 'ended' || ph === 'cancelled' || ph === 'deleted' || ph === 'draft') return false;
-                    return inRange(e.start_time) || inRange(e.reg_deadline) || inRange(e.end_time);
+            return HWLayout.getSeasonKeys().then(function (keys) {
+                var activeKey = keys[0] || 's6';
+                var calls = [
+                    sb.from('events').select('id, title, status, start_time, end_time, reg_deadline')
+                        .in('status', ['registration', 'closed', 'ongoing']),
+                    sb.from(activeKey + '_betting_groups').select('group_name, is_locked')
+                        .then(function (x) { return x; }, function () { return { data: [] }; })
+                ];
+                keys.forEach(function (sk) {
+                    calls.push(sb.from(sk + '_match_schedule').select('id, team_a, team_b, match_date, group')
+                        .not('match_date', 'is', null)
+                        .then(function (x) { return x; }, function () { return { data: [] }; }));
                 });
-                var matches = []
-                    .concat((rs[1] && !rs[1].error && rs[1].data) || [])
-                    .concat((rs[2] && !rs[2].error && rs[2].data) || [])
-                    .filter(function (m) { return inRange(m.match_date); })
-                    .sort(function (a, b) { return new Date(a.match_date) - new Date(b.match_date); })
-                    .slice(0, 8);
-                var locked = ((rs[3] && !rs[3].error && rs[3].data) || [])
-                    .filter(function (g) { return g.is_locked; })
-                    .map(function (g) { return g.group_name; });
-                return { evs: evs, matches: matches, locked: locked, d0: d0 };
+                return Promise.all(calls).then(function (rs) {
+                    var inRange = function (v) {
+                        if (!v) return false;
+                        var t = new Date(v).getTime();
+                        return !isNaN(t) && t >= d0.getTime() && t < d2.getTime();
+                    };
+                    var evs = ((rs[0] && !rs[0].error && rs[0].data) || []).filter(function (e) {
+                        var ph = HWLayout.evState(e).phase;
+                        if (ph === 'ended' || ph === 'cancelled' || ph === 'deleted' || ph === 'draft') return false;
+                        return inRange(e.start_time) || inRange(e.reg_deadline) || inRange(e.end_time);
+                    });
+                    var allM = [];
+                    for (var i = 2; i < rs.length; i++) {
+                        if (rs[i] && !rs[i].error && rs[i].data) allM = allM.concat(rs[i].data);
+                    }
+                    var matches = allM
+                        .filter(function (m) { return inRange(m.match_date); })
+                        .sort(function (a, b) { return new Date(a.match_date) - new Date(b.match_date); })
+                        .slice(0, 8);
+                    var locked = ((rs[1] && !rs[1].error && rs[1].data) || [])
+                        .filter(function (g) { return g.is_locked; })
+                        .map(function (g) { return g.group_name; });
+                    return { evs: evs, matches: matches, locked: locked, d0: d0 };
+                });
             }).catch(function () { return null; });
         }
         function fillTodayBrief(brief) {

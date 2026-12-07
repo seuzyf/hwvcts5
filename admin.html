@@ -42,6 +42,40 @@
             letter-spacing: 0.05em; color: var(--smoke);
         }
         .adm-ev-row .select { width: auto; min-width: 104px; height: 30px; padding: 0 8px; font-size: 13px; }
+        /* ── 人员异动审批 ── */
+        .adm-rcr-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+        .adm-rcr-pills { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+        .adm-rcr-pill {
+            height: 30px; padding: 0 12px; border-radius: 999px; font: inherit; font-size: 12.5px;
+            border: 1px solid var(--border); background: var(--obsidian); color: var(--ash); cursor: pointer;
+            transition: border-color var(--t-hover) var(--ease-out), color var(--t-hover) var(--ease-out), background var(--t-hover) var(--ease-out);
+        }
+        .adm-rcr-pill.active { background: var(--graphite); color: var(--pure-white); border-color: var(--coral-pulse); font-weight: 600; }
+        .adm-rcr-card {
+            padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px;
+            background: var(--obsidian); display: flex; flex-direction: column; gap: 8px;
+        }
+        .adm-rcr-card + .adm-rcr-card { margin-top: 10px; }
+        .adm-rcr-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        .adm-rcr-chip {
+            font-size: 11.5px; padding: 2px 8px; border-radius: 999px;
+            border: 1px solid var(--border); background: var(--graphite); color: var(--ash);
+        }
+        .adm-rcr-chip.ok { border-color: var(--success-green); color: var(--success-green); }
+        .adm-rcr-chip.no { border-color: var(--tone-danger); color: var(--tone-danger); }
+        .adm-rcr-chip.wait { border-color: var(--info-blue); color: var(--info-blue); }
+        .adm-rcr-warn {
+            font-size: 12px; padding: 5px 10px; border-radius: 8px;
+            background: var(--graphite); border: 1px solid var(--coral-pulse); color: var(--mist);
+        }
+        .adm-rcr-fallback {
+            margin-top: 14px; border: 1px solid var(--border); border-radius: 10px;
+            background: var(--obsidian); padding: 10px 14px;
+        }
+        .adm-rcr-fallback > summary { cursor: pointer; font-size: 13px; font-weight: 500; color: var(--mist); list-style: none; }
+        .adm-rcr-fallback > summary::-webkit-details-marker { display: none; }
+        .adm-rcr-fb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-top: 12px; }
+        .adm-rcr-fb-grid label { display: block; font-size: 11.5px; color: var(--smoke); margin-bottom: 4px; }
 
         /* 视图切换提示行 */
         .view-head {
@@ -153,7 +187,7 @@
                     <div class="filter-bar" id="pv-chips" style="margin-bottom:14px;"></div>
                     <label class="form-label" for="pv-oldpwd">当前密码</label>
                     <input class="input" id="pv-oldpwd" type="password" autocomplete="current-password">
-                    <label class="form-label" for="pv-newpwd">新密码（至少 4 位）</label>
+                    <label class="form-label" for="pv-newpwd">新密码（至少 6 位）</label>
                     <input class="input" id="pv-newpwd" type="password" autocomplete="new-password">
                     <div class="modal-actions">
                         <button class="btn btn-danger-ghost" id="pv-logout" type="button">退出登录</button>
@@ -221,6 +255,70 @@
                     <span class="smoke" style="font-size:13px;" id="my-reg-count"></span>
                 </div>
                 <div id="my-reg-list" style="margin-top:14px;"><div class="sk-loader" role="status" aria-live="polite"><div class="sk"></div><div class="sk"></div><span class="sr-only">正在加载待审批报名</span></div></div>
+            </div>
+            <div class="card mt-16" id="roster-req-card" hidden>
+                <div class="flex-between" style="flex-wrap:wrap;gap:10px;">
+                    <div>
+                        <span class="eyebrow">Roster</span>
+                        <h2 class="section-title" style="margin:8px 0 0;">人员异动审批</h2>
+                        <p class="muted" style="font-size:13px; margin:6px 0 0;">选手与双方队长确认后的离队 / 入队 / 换队 / 互换申请汇总于此，终审通过即原子同步花名册（不改动历史赛果）。</p>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <select id="rcr-adm-season" class="select" aria-label="选择异动审批赛季" style="min-width:110px;"></select>
+                        <button type="button" class="btn btn-ghost btn-sm" id="rcr-lock-btn" hidden>锁定自助换队</button>
+                        <span class="smoke" style="font-size:13px;" id="rcr-adm-count"></span>
+                    </div>
+                </div>
+                <div class="adm-rcr-bar">
+                    <div class="adm-rcr-pills" id="rcr-adm-tabs" role="tablist" aria-label="异动状态筛选">
+                        <button type="button" class="adm-rcr-pill active" data-rcr-tab="awaiting_admin" role="tab">待我终审</button>
+                        <button type="button" class="adm-rcr-pill" data-rcr-tab="awaiting_parties" role="tab">等待双方确认</button>
+                        <button type="button" class="adm-rcr-pill" data-rcr-tab="history" role="tab">历史记录</button>
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-sm" id="rcr-adm-refresh">刷新</button>
+                </div>
+                <div id="rcr-adm-list" style="margin-top:14px;"></div>
+                <details class="adm-rcr-fallback" id="rcr-direct-wrap" hidden>
+                    <summary>花名册应急直调（兜底 / 跨组调整 / 选手未绑账号） ▾</summary>
+                    <p class="smoke" style="font-size:12px;margin:8px 0 0;">绕过多方确认直接改写当前赛季花名册，仅限紧急情况或跨组调动使用；<b>必须填写原因</b>并永久写入审计日志。</p>
+                    <datalist id="rcr-fb-players"></datalist>
+                    <datalist id="rcr-fb-teams"></datalist>
+                    <div class="adm-rcr-fb-grid">
+                        <div>
+                            <label for="rcr-fb-player">选手花名册名（必填）</label>
+                            <input type="text" id="rcr-fb-player" class="input" list="rcr-fb-players" placeholder="输入或选择选手" style="margin:0;">
+                        </div>
+                        <div>
+                            <label for="rcr-fb-team">目标战队（留空 = 自由人）</label>
+                            <input type="text" id="rcr-fb-team" class="input" list="rcr-fb-teams" placeholder="留空表示离队/自由人" style="margin:0;">
+                        </div>
+                        <div>
+                            <label for="rcr-fb-group">组别（选填，留空不变）</label>
+                            <select id="rcr-fb-group" class="select" style="width:100%;">
+                                <option value="">保持原组别</option>
+                                <option value="传奇组">传奇组</option>
+                                <option value="中坚组">中坚组</option>
+                                <option value="挑战组">挑战组</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="rcr-fb-role">队内身份（选填，留空不变）</label>
+                            <select id="rcr-fb-role" class="select" style="width:100%;">
+                                <option value="">保持原身份</option>
+                                <option value="队员">队员</option>
+                                <option value="队长">队长</option>
+                                <option value="替补">替补</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:10px;">
+                        <div style="flex:1;min-width:220px;">
+                            <label for="rcr-fb-reason" style="display:block;font-size:11.5px;color:var(--smoke);margin-bottom:4px;">调整原因（必填，写入审计日志）</label>
+                            <input type="text" id="rcr-fb-reason" class="input" maxlength="200" placeholder="例如：原队员失联无法确认，经赛会裁定跨组补位" style="margin:0;">
+                        </div>
+                        <button type="button" class="btn btn-primary btn-sm" id="rcr-fb-submit">执行应急直调</button>
+                    </div>
+                </details>
             </div>
             <div class="grid-4 mt-16">
                 <a class="card card-hover" href="draft.html" style="text-decoration:none; display:block;">
@@ -426,7 +524,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 var op2 = HWAuth.getSession();
                 return HWAuth.getClient().rpc('set_user_role', {
-                    p_operator_id: op2 ? op2.id : null, p_user_id: row.user_id, p_role: 'organizer'
+                    p_operator_id: op2 ? op2.id : null, p_user_id: row.user_id, p_role: 'organizer',
+                    p_session_token: HWAuth.getSessionToken()
                 }).then(function (r2) {
                         if (r2.error) throw new Error(r2.error.message);
                         if (r2.data && r2.data.error) throw new Error(r2.data.error);
@@ -451,7 +550,26 @@ document.addEventListener('DOMContentLoaded', () => {
                 var rows = (res && !res.error && res.data) || [];
                 document.getElementById('perm-count').textContent = rows.length + ' 个账号';
                 if (!rows.length) { host.innerHTML = '<div class="empty-state">暂无账号。</div>'; return; }
-                host.innerHTML = rows.map(function (u) {
+                var permPage = 1, permPageSize = 20;
+                function renderPermSlice() {
+                    var total = rows.length;
+                    var pages = permPageSize > 0 ? Math.max(1, Math.ceil(total / permPageSize)) : 1;
+                    if (permPage > pages) permPage = pages;
+                    var slice = permPageSize > 0 ? rows.slice((permPage - 1) * permPageSize, permPage * permPageSize) : rows;
+                    var pagerHtml = total > 20
+                        ? '<div class="flex-between" style="gap:8px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--smoke);">' +
+                          '  <span>第 ' + permPage + ' / ' + pages + ' 页 · 共 ' + total + ' 个账号</span>' +
+                          '  <div style="display:inline-flex;gap:6px;align-items:center;">' +
+                          '    <select id="adm-perm-ps" class="select" aria-label="账号每页条数" style="height:28px;font-size:12px;">' +
+                          '      <option value="20"' + (permPageSize === 20 ? ' selected' : '') + '>20 / 页</option>' +
+                          '      <option value="50"' + (permPageSize === 50 ? ' selected' : '') + '>50 / 页</option>' +
+                          '      <option value="0"' + (permPageSize === 0 ? ' selected' : '') + '>全部</option>' +
+                          '    </select>' +
+                          '    <button type="button" class="btn btn-ghost btn-sm" id="adm-perm-prev"' + (permPage <= 1 ? ' disabled' : '') + '>上一页</button>' +
+                          '    <button type="button" class="btn btn-ghost btn-sm" id="adm-perm-next"' + (permPage >= pages ? ' disabled' : '') + '>下一页</button>' +
+                          '  </div></div>'
+                        : '';
+                    host.innerHTML = slice.map(function (u) {
                     var role = u.role || 'member';
                     var targetIdx = ROLE_ORDER.indexOf(role);
                     if (targetIdx < 0) targetIdx = 0;
@@ -477,8 +595,17 @@ document.addEventListener('DOMContentLoaded', () => {
                             : '<button class="btn btn-danger-ghost btn-sm" data-ban-user="' + u.id + '" type="button">封禁</button>') +
                         '<button class="btn btn-danger-ghost btn-sm" data-role-reset="' + u.id + '" type="button">重置密码</button>' +
                         '</div>';
-                }).join('');
-                bindRowActions(host);
+                    }).join('') + pagerHtml;
+                    var ps = document.getElementById('adm-perm-ps');
+                    if (ps) ps.addEventListener('change', function () { permPageSize = parseInt(ps.value, 10) || 0; permPage = 1; renderPermSlice(); });
+                    var pv = document.getElementById('adm-perm-prev');
+                    if (pv) pv.addEventListener('click', function () { if (permPage > 1) { permPage--; renderPermSlice(); } });
+                    var nx = document.getElementById('adm-perm-next');
+                    if (nx) nx.addEventListener('click', function () { if (permPage < pages) { permPage++; renderPermSlice(); } });
+                    bindRowActions(host);
+                    bindPermRoleSave(host);
+                }
+                function bindPermRoleSave(host) {
                 host.querySelectorAll('[data-role-save]').forEach(function (b) {
                     b.addEventListener('click', function () {
                         var id = parseInt(b.dataset.roleSave, 10);
@@ -493,7 +620,8 @@ document.addEventListener('DOMContentLoaded', () => {
                            等于谁都能给自己升管理员。 */
                         var op = HWAuth.getSession();
                         HWAuth.getClient().rpc('set_user_role', {
-                            p_operator_id: op ? op.id : null, p_user_id: id, p_role: role
+                            p_operator_id: op ? op.id : null, p_user_id: id, p_role: role,
+                            p_session_token: HWAuth.getSessionToken()
                         }).then(function (r) {
                             if (r.error) throw new Error(r.error.message);
                             var body = (r && r.data) || {};
@@ -524,6 +652,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         });
                     });
                 });
+                }
+                renderPermSlice();
             }).catch(function () { host.innerHTML = '<div class="empty-state">加载失败。</div>'; });
     }
 
@@ -534,6 +664,7 @@ document.addEventListener('DOMContentLoaded', () => {
             applyAdminScope();
             if (HWLayout.isAdminNow()) loadPermUsers();
             renderMyRegistrants();
+            initRosterRequests();
             initCodeCard();
             loadSeasonsAdmin();
             loadAudit();
@@ -898,7 +1029,8 @@ document.addEventListener('DOMContentLoaded', () => {
             p_operator_id: me ? me.id : null,
             p_user_id: uid,
             p_delta: delta,
-            p_reason: reason
+            p_reason: reason,
+            p_session_token: HWAuth.getSessionToken()
         }).then(function (res) {
             if (res.error) {
                 var missing = res.error.code === 'PGRST202' ||
@@ -942,11 +1074,18 @@ document.addEventListener('DOMContentLoaded', () => {
             renderMyRegistrants();
         };
         if (banScope === 'global') {
-            sb.from('site_users').update({ banned: true, banned_reason: reason, banned_until: until }).eq('id', uid)
-                .then(function (r) {
-                    if (r.error) throw new Error(r.error.message);
-                    done('账号已被封禁', '原因：' + reason + (until ? '，解封时间：' + until : '，永久封禁'));
-                }).catch(function (e) { HWLayout.toast('封禁失败: ' + (e.message || e), 'err'); });
+            sb.rpc('set_user_ban', {
+                p_operator_id: me ? me.id : null,
+                p_user_id: uid,
+                p_banned: true,
+                p_reason: reason,
+                p_until: until || null,
+                p_session_token: HWAuth.getSessionToken()
+            }).then(function (r) {
+                if (r.error) throw new Error(r.error.message);
+                if (r.data && r.data.error) throw new Error(r.data.error);
+                done('账号已被封禁', '原因：' + reason + (until ? '，解封时间：' + until : '，永久封禁'));
+            }).catch(function (e) { HWLayout.toast('封禁失败: ' + (e.message || e), 'err'); });
         } else {
             if (!banEventId) return;
             sb.from('event_bans').select('id').eq('event_id', banEventId).eq('user_id', uid).maybeSingle()
@@ -969,24 +1108,39 @@ document.addEventListener('DOMContentLoaded', () => {
             okText: '解除封禁'
         }).then(function (ok) {
             if (!ok) return;
-            HWAuth.getClient().from('site_users').update({ banned: false, banned_reason: '', banned_until: null }).eq('id', uid)
-                .then(function (r) {
-                    if (r.error) throw new Error(r.error.message);
-                    HWLayout.notifyUser(uid, '封禁已解除', '你的账号已恢复正常使用。', 'index.html');
-                    /* 解封是"会丢东西"的操作（风险重新回到场上）：给 8 秒反悔窗口 */
-                    HWLayout.toast('已解除封禁', 'ok', {
-                        duration: 8000,
-                        action: {
-                            label: '撤销',
-                            onClick: function () {
-                                HWAuth.getClient().from('site_users')
-                                    .update({ banned: true, banned_reason: '（撤销解封）' }).eq('id', uid)
-                                    .then(function (r2) {
-                                        if (r2 && r2.error) { HWLayout.toast('撤回失败：' + r2.error.message, 'err'); return; }
-                                        HWLayout.toast('已恢复封禁');
-                                        if (HWLayout.isAdminNow()) loadPermUsers();
-                                    });
-                            }
+            var me = HWAuth.getSession();
+            HWAuth.getClient().rpc('set_user_ban', {
+                p_operator_id: me ? me.id : null,
+                p_user_id: uid,
+                p_banned: false,
+                p_reason: '',
+                p_until: null,
+                p_session_token: HWAuth.getSessionToken()
+            }).then(function (r) {
+                if (r.error) throw new Error(r.error.message);
+                if (r.data && r.data.error) throw new Error(r.data.error);
+                HWLayout.notifyUser(uid, '封禁已解除', '你的账号已恢复正常使用。', 'index.html');
+                /* 解封是"会丢东西"的操作（风险重新回到场上）：给 8 秒反悔窗口 */
+                HWLayout.toast('已解除封禁', 'ok', {
+                    duration: 8000,
+                    action: {
+                        label: '撤销',
+                        onClick: function () {
+                            var me2 = HWAuth.getSession();
+                            HWAuth.getClient().rpc('set_user_ban', {
+                                p_operator_id: me2 ? me2.id : null,
+                                p_user_id: uid,
+                                p_banned: true,
+                                p_reason: '（撤销解封）',
+                                p_until: null,
+                                p_session_token: HWAuth.getSessionToken()
+                            }).then(function (r2) {
+                                if (r2 && r2.error) { HWLayout.toast('撤回失败：' + r2.error.message, 'err'); return; }
+                                if (r2 && r2.data && r2.data.error) { HWLayout.toast('撤回失败：' + r2.data.error, 'err'); return; }
+                                HWLayout.toast('已恢复封禁');
+                                if (HWLayout.isAdminNow()) loadPermUsers();
+                            });
+                        }
                         }
                     });
                     if (HWLayout.isAdminNow()) loadPermUsers();
@@ -1323,14 +1477,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!pwd) return;
         HWAuth.verifyOwnPassword(pwd).then(function (ok) {
             if (!ok) { HWLayout.toast('密码不正确，已取消生成', 'err'); return; }
-            /* 带上本账号凭据哈希：服务端据此确认"确实是这个 superadmin 在操作"。
-               站点是自建登录，auth.uid() 恒为空，p_operator_id 单独不可信。 */
-            return HWAuth.ownCredentialHash().then(function (hash) {
-                if (!hash) { HWLayout.toast('无法读取当前账号凭据，请重新登录', 'err'); return; }
+            /* 由刚输入的明文密码经公开盐派生本账号凭据哈希，并附带服务端 session_token */
+            return HWAuth.ownCredentialHash(pwd).then(function (hash) {
+                if (!hash) { HWLayout.toast('无法生成凭据校验，请重新登录', 'err'); return; }
                 return sb2().rpc('generate_admin_code', {
                     p_operator_id: me.id, p_ttl_minutes: ttl,
                     p_note: document.getElementById('code-note').value.trim(),
-                    p_operator_hash: hash
+                    p_operator_hash: hash,
+                    p_session_token: HWAuth.getSessionToken()
                 });
             });
         }).then(function (r) {
@@ -1351,7 +1505,7 @@ document.addEventListener('DOMContentLoaded', () => {
         var host = document.getElementById('code-list');
         var me = HWAuth.getSession();
         if (!host || !me) return;
-        sb2().rpc('list_admin_codes', { p_operator_id: me.id }).then(function (r) {
+        sb2().rpc('list_admin_codes', { p_operator_id: me.id, p_session_token: HWAuth.getSessionToken() }).then(function (r) {
             if (r.error || !r.data || r.data.error) {
                 host.innerHTML = '<div class="empty-state">口令功能未就绪：请先执行 supabase/install.sql。</div>'; return;
             }
@@ -1370,10 +1524,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }).join('');
             host.querySelectorAll('[data-revoke]').forEach(function (b) {
                 b.addEventListener('click', function () {
-                    HWAuth.ownCredentialHash().then(function (hash) {
-                      return sb2().rpc('revoke_admin_code', {
-                        p_operator_id: me.id, p_code_id: parseInt(b.dataset.revoke, 10), p_operator_hash: hash
-                      });
+                    sb2().rpc('revoke_admin_code', {
+                        p_operator_id: me.id, p_code_id: parseInt(b.dataset.revoke, 10),
+                        p_operator_hash: null, p_session_token: HWAuth.getSessionToken()
                     })
                         .then(function (r) {
                             if (r.error || (r.data && r.data.error)) { HWLayout.toast('撤销失败：' + ((r.data && r.data.error) || r.error.message), 'err'); return; }
@@ -1382,7 +1535,10 @@ document.addEventListener('DOMContentLoaded', () => {
                                 action: {
                                     label: '撤销此操作',
                                     onClick: function () {
-                                        sb2().rpc('restore_admin_code', { p_operator_id: me.id, p_code_id: parseInt(b.dataset.revoke, 10) })
+                                        sb2().rpc('restore_admin_code', {
+                                            p_operator_id: me.id, p_code_id: parseInt(b.dataset.revoke, 10),
+                                            p_session_token: HWAuth.getSessionToken()
+                                        })
                                             .then(function (r2) {
                                                 if (r2.error || (r2.data && r2.data.error)) { HWLayout.toast('撤回失败：口令已不可恢复', 'err'); return; }
                                                 HWLayout.toast('已恢复口令');
@@ -1428,7 +1584,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 var key = document.getElementById('season-key').value.trim().toLowerCase();
                 var name = document.getElementById('season-name').value.trim();
                 if (!/^s[0-9]{1,3}$/.test(key)) { HWLayout.toast('赛季 key 格式应为 s+数字，如 s7', 'err'); return; }
-                sb2().rpc('create_season_tables', { p_operator_id: me.id, p_key: key, p_name: name })
+                sb2().rpc('create_season_tables', {
+                    p_operator_id: me.id, p_key: key, p_name: name,
+                    p_session_token: HWAuth.getSessionToken()
+                })
                     .then(function (r) {
                         if (r.error || (r.data && r.data.error)) { HWLayout.toast('新建失败：' + ((r.data && r.data.error) || r.error.message || '请先执行 install.sql'), 'err'); return; }
                         HWLayout.toast('赛季 ' + key + ' 已创建（全套数据表就绪）');
@@ -1482,18 +1641,29 @@ document.addEventListener('DOMContentLoaded', () => {
                 return auditUsers;
             }, function () { auditUsers = {}; return auditUsers; });
         ensureUsers.then(function () {
-            var q = sb.from('audit_log').select('*').order('created_at', { ascending: false })
-                .range(auditPage * 50, auditPage * 50 + 49);
-            var act = document.getElementById('audit-action').value;
-            if (act) q = q.eq('action', act);
+            var me = HWAuth.getSession();
+            var act = document.getElementById('audit-action').value || null;
             var from = document.getElementById('audit-from').value;
             var to = document.getElementById('audit-to').value;
-            if (from) q = q.gte('created_at', from + 'T00:00:00+08:00');
-            if (to) q = q.lte('created_at', to + 'T23:59:59+08:00');
-            return q;
+            return sb.rpc('list_audit_log', {
+                p_operator_id: me ? me.id : null,
+                p_action: act,
+                p_from: from ? (from + 'T00:00:00+08:00') : null,
+                p_to: to ? (to + 'T23:59:59+08:00') : null,
+                p_limit: 50,
+                p_offset: auditPage * 50,
+                p_session_token: HWAuth.getSessionToken()
+            });
         }).then(function (r) {
-            if (r.error) { host.innerHTML = HWLayout.stateHtml('error', { message: '审计表未就绪，请先执行 install.sql。', retryId: 'audit-retry' }); wireAuditRetry(); return; }
-            var rows = r.data || [];
+            if (r.error || (r.data && r.data.error)) {
+                var msg = (r.data && r.data.error) || (r.error && /could not find the function|PGRST202/i.test(r.error.message || '')
+                    ? '审计查询接口（list_audit_log）尚未部署，请先执行最新版 install.sql。'
+                    : (r.error && r.error.message) || '审计日志加载失败。');
+                host.innerHTML = HWLayout.stateHtml('error', { message: msg, retryId: 'audit-retry' });
+                wireAuditRetry();
+                return;
+            }
+            var rows = (r.data && Array.isArray(r.data.rows)) ? r.data.rows : [];
             var kw = document.getElementById('audit-actor').value.trim().toLowerCase();
             if (kw) rows = rows.filter(function (x) {
                 var u = auditUsers[x.actor_id] || {};
@@ -1598,7 +1768,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     var me = HWAuth.getSession();
                     var reason = window.prompt('退款原因（必填，将通知/记录在案）：', '');
                     if (!reason) return;
-                    sb2().rpc('refund_redemption', { p_operator_id: me.id, p_redemption_id: parseInt(b.dataset.refund, 10), p_reason: reason })
+                    sb2().rpc('refund_redemption', {
+                        p_operator_id: me.id, p_redemption_id: parseInt(b.dataset.refund, 10),
+                        p_reason: reason, p_session_token: HWAuth.getSessionToken()
+                    })
                         .then(function (r) {
                             if (r.error || (r.data && r.data.error)) { HWLayout.toast('退款失败：' + ((r.data && r.data.error) || r.error.message), 'err'); return; }
                             HWLayout.toast('已退款：积分返还、库存回补完成');
@@ -1607,6 +1780,313 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
             });
         }).catch(function () { host.innerHTML = '<div class="empty-state">兑换记录加载失败。</div>'; });
+    }
+
+    /* ══════════ 人员异动审批队列 + 转会窗锁 + 应急直调 ══════════ */
+    var rcrAdmTab = 'awaiting_admin';
+    var rcrAdmSeason = 's6';
+    var rcrAdmLocked = false;
+    var rcrAdmWired = false;
+    var RCR_TYPE_ZH = { leave: '离队', join: '入队', transfer: '换队', swap: '互换' };
+    var RCR_ST_BADGE = {
+        awaiting_parties: '<span class="badge badge-blue">等待双方确认</span>',
+        awaiting_admin: '<span class="badge badge-coral">待终审</span>',
+        approved: '<span class="badge badge-green">已生效</span>',
+        rejected: '<span class="badge badge-quiet">已驳回/拒绝</span>',
+        cancelled: '<span class="badge badge-quiet">已撤回</span>',
+        expired: '<span class="badge badge-quiet">已超时</span>'
+    };
+
+    function initRosterRequests() {
+        var card = document.getElementById('roster-req-card');
+        if (!card) return;
+        var me = HWAuth.getSession();
+        if (!me) { card.hidden = true; return; }
+        card.hidden = false;
+        var isAdmin = HWLayout.isAdminNow();
+        var lockBtn = document.getElementById('rcr-lock-btn');
+        var fbWrap = document.getElementById('rcr-direct-wrap');
+        if (lockBtn) lockBtn.hidden = !isAdmin;
+        if (fbWrap) fbWrap.hidden = !isAdmin;
+
+        var sel = document.getElementById('rcr-adm-season');
+        if (!rcrAdmWired) {
+            rcrAdmWired = true;
+            var tabs = document.getElementById('rcr-adm-tabs');
+            if (tabs) tabs.addEventListener('click', function (e) {
+                var b = e.target.closest('button[data-rcr-tab]');
+                if (!b) return;
+                rcrAdmTab = b.dataset.rcrTab;
+                tabs.querySelectorAll('button').forEach(function (x) { x.classList.toggle('active', x === b); });
+                loadRosterRequests();
+            });
+            if (sel) sel.addEventListener('change', function () {
+                rcrAdmSeason = HWLayout.validSeasonKey(sel.value);
+                loadRosterRequests();
+            });
+            var ref = document.getElementById('rcr-adm-refresh');
+            if (ref) ref.addEventListener('click', loadRosterRequests);
+            if (lockBtn) lockBtn.addEventListener('click', function () {
+                var cur = HWAuth.getSession();
+                if (!cur) return;
+                var nextLock = !rcrAdmLocked;
+                HWLayout.confirmDialog({
+                    title: nextLock ? '锁定自助换队窗口' : '开放自助换队窗口',
+                    message: nextLock
+                        ? '锁定后，' + rcrAdmSeason.toUpperCase() + ' 赛季普通选手与队长将无法在战队页发起新的人事异动申请（管理员仍可执行终审与应急直调）。'
+                        : '开放后，' + rcrAdmSeason.toUpperCase() + ' 赛季选手与队长可恢复在战队页自助发起同组别异动申请。',
+                    okText: nextLock ? '确认锁定' : '确认开放',
+                    danger: nextLock
+                }).then(function (ok) {
+                    if (!ok) return;
+                    sb2().rpc('set_season_transfer_lock', {
+                        p_operator_id: cur.id,
+                        p_season: rcrAdmSeason,
+                        p_locked: nextLock,
+                        p_session_token: HWAuth.getSessionToken()
+                    }).then(function (r) {
+                        if (r.error || (r.data && r.data.error)) {
+                            HWLayout.toast('操作失败：' + ((r.data && r.data.error) || r.error.message), 'err');
+                            return;
+                        }
+                        HWLayout.toast(nextLock ? '已锁定本赛季自助换队' : '已开放本赛季自助换队');
+                        loadRosterRequests();
+                    });
+                });
+            });
+            var fbBtn = document.getElementById('rcr-fb-submit');
+            if (fbBtn) fbBtn.addEventListener('click', function () {
+                var cur = HWAuth.getSession();
+                if (!cur) return;
+                var pName = (document.getElementById('rcr-fb-player').value || '').trim();
+                var nTeam = (document.getElementById('rcr-fb-team').value || '').trim();
+                var nGroup = document.getElementById('rcr-fb-group').value || null;
+                var nRole = document.getElementById('rcr-fb-role').value || null;
+                var reason = (document.getElementById('rcr-fb-reason').value || '').trim();
+                if (!pName) { HWLayout.toast('请填写选手花名册名', 'err'); return; }
+                if (!reason) { HWLayout.toast('应急直调必须填写调整原因', 'err'); return; }
+                HWLayout.confirmDialog({
+                    title: '确认执行应急直调',
+                    message: '将 ' + rcrAdmSeason.toUpperCase() + ' 赛季「' + pName + '」调整至 ' + (nTeam ? '「' + nTeam + '」' : '自由人（无战队）') +
+                        (nGroup ? ' / ' + nGroup : '') + (nRole ? ' / ' + nRole : '') + '。原因：' + reason,
+                    okText: '确认直调',
+                    danger: true
+                }).then(function (ok) {
+                    if (!ok) return;
+                    fbBtn.disabled = true;
+                    sb2().rpc('admin_direct_roster_update', {
+                        p_operator_id: cur.id,
+                        p_season: rcrAdmSeason,
+                        p_player_gid: pName,
+                        p_new_team: nTeam,
+                        p_new_group: nGroup,
+                        p_new_role: nRole,
+                        p_reason: reason,
+                        p_session_token: HWAuth.getSessionToken()
+                    }).then(function (r) {
+                        if (r.error || (r.data && r.data.error)) {
+                            HWLayout.toast('直调失败：' + ((r.data && r.data.error) || r.error.message), 'err');
+                            return;
+                        }
+                        HWLayout.toast('花名册应急直调已生效并写入审计日志');
+                        document.getElementById('rcr-fb-player').value = '';
+                        document.getElementById('rcr-fb-team').value = '';
+                        document.getElementById('rcr-fb-reason').value = '';
+                        loadRosterRequests();
+                        if (typeof loadAudit === 'function') loadAudit();
+                    }).then(function () { fbBtn.disabled = false; });
+                });
+            });
+        }
+
+        HWLayout.getSeasons().then(function (list) {
+            var rows = (list && list.length) ? list.slice().reverse() : [{ season_key: 's6', name: '第六赛季' }];
+            if (sel) {
+                var exists = rows.some(function (x) { return String(x.season_key).toLowerCase() === rcrAdmSeason; });
+                if (!exists) rcrAdmSeason = HWLayout.validSeasonKey(rows[0].season_key);
+                sel.innerHTML = rows.map(function (x) {
+                    var sk = HWLayout.validSeasonKey(x.season_key);
+                    return '<option value="' + esc(sk) + '"' + (sk === rcrAdmSeason ? ' selected' : '') + '>' + esc(x.name || sk.toUpperCase()) + '</option>';
+                }).join('');
+            }
+            loadRosterRequests();
+        });
+    }
+
+    function loadRosterRequests() {
+        var host = document.getElementById('rcr-adm-list');
+        var cntEl = document.getElementById('rcr-adm-count');
+        var lockBtn = document.getElementById('rcr-lock-btn');
+        if (!host) return;
+        var me = HWAuth.getSession();
+        var isAdmin = HWLayout.isAdminNow();
+        var client = sb2();
+        var pT = HWLayout.seasonTable(rcrAdmSeason, 'player_ids');
+        host.innerHTML = HWLayout.loader({ label: '正在加载人员异动申请' });
+
+        Promise.all([
+            client.from('roster_change_requests').select('*').eq('season', rcrAdmSeason).order('created_at', { ascending: false }).limit(120),
+            client.from('seasons').select('season_key, status, transfer_locked').eq('season_key', rcrAdmSeason).maybeSingle().then(function (r) { return r; }, function () { return { data: null }; }),
+            client.from(pT).select('name, team, "group"').then(function (r) { return (r && !r.error && r.data) || []; }, function () { return []; }),
+            isAdmin ? Promise.resolve(null) : client.from('events').select('id').eq('organizer_id', me ? me.id : -1).then(function (r) { return (r && r.data || []).map(function (x) { return x.id; }); }, function () { return []; })
+        ]).then(function (rs) {
+            if (rs[0] && rs[0].error) {
+                if (cntEl) cntEl.textContent = '';
+                host.innerHTML = '<div class="empty-state">尚未检测到 <code>roster_change_requests</code> 表，请先在 Supabase SQL Editor 执行 install.sql §5.11 升级脚本。</div>';
+                return;
+            }
+            var sRow = rs[1] && !rs[1].error ? rs[1].data : null;
+            rcrAdmLocked = !!(sRow && sRow.transfer_locked);
+            if (lockBtn && isAdmin) {
+                lockBtn.textContent = rcrAdmLocked ? '🔓 开放自助换队（当前已锁）' : '🔒 锁定自助换队';
+            }
+            var roster = rs[2] || [];
+            var teamCounts = {};
+            var teamSet = {};
+            roster.forEach(function (p) {
+                if (p.team) { teamCounts[p.team] = (teamCounts[p.team] || 0) + 1; teamSet[p.team] = 1; }
+            });
+            var dlP = document.getElementById('rcr-fb-players');
+            var dlT = document.getElementById('rcr-fb-teams');
+            if (dlP) dlP.innerHTML = roster.map(function (p) { return '<option value="' + esc(p.name) + '" label="' + esc((p.team || '自由人') + (p.group ? ' · ' + p.group : '')) + '"></option>'; }).join('');
+            if (dlT) dlT.innerHTML = Object.keys(teamSet).sort().map(function (t) { return '<option value="' + esc(t) + '"></option>'; }).join('');
+
+            var myEvIds = rs[3];
+            var all = ((rs[0] && rs[0].data) || []).filter(function (x) {
+                if (isAdmin) return true;
+                return x.event_id != null && Array.isArray(myEvIds) && myEvIds.indexOf(x.event_id) >= 0;
+            });
+            var now = Date.now();
+            var awaitingAdmin = all.filter(function (x) { return x.status === 'awaiting_admin' && (!x.expires_at || new Date(x.expires_at).getTime() > now); });
+            var awaitingParties = all.filter(function (x) { return x.status === 'awaiting_parties' && (!x.expires_at || new Date(x.expires_at).getTime() > now); });
+            var history = all.filter(function (x) { return awaitingAdmin.indexOf(x) < 0 && awaitingParties.indexOf(x) < 0; });
+
+            var tabs = document.getElementById('rcr-adm-tabs');
+            if (tabs) {
+                var bA = tabs.querySelector('[data-rcr-tab="awaiting_admin"]');
+                var bP = tabs.querySelector('[data-rcr-tab="awaiting_parties"]');
+                var bH = tabs.querySelector('[data-rcr-tab="history"]');
+                if (bA) bA.textContent = '待我终审 (' + awaitingAdmin.length + ')';
+                if (bP) bP.textContent = '等待双方确认 (' + awaitingParties.length + ')';
+                if (bH) bH.textContent = '历史记录 (' + history.length + ')';
+            }
+            if (cntEl) {
+                cntEl.innerHTML = awaitingAdmin.length
+                    ? '<span class="badge badge-coral">' + awaitingAdmin.length + ' 条待终审</span>'
+                    : '<span class="badge badge-green">无待终审</span>';
+            }
+
+            var list = rcrAdmTab === 'awaiting_admin' ? awaitingAdmin : (rcrAdmTab === 'awaiting_parties' ? awaitingParties : history.slice(0, 40));
+            if (!list.length) {
+                var emptyMsg = rcrAdmTab === 'awaiting_admin'
+                    ? '当前没有等待终审的异动申请。'
+                    : (rcrAdmTab === 'awaiting_parties' ? '当前没有等待多方确认中的申请。' : '本赛季暂无历史异动记录。');
+                host.innerHTML = '<div class="empty-state">' + emptyMsg + '</div>';
+                return;
+            }
+            var tLink = function (t) {
+                if (!t) return '自由人';
+                return '<a href="team.html?season=' + encodeURIComponent(rcrAdmSeason) + '&name=' + encodeURIComponent(t) + '" style="color:var(--info-blue);">' + esc(t) + '</a>';
+            };
+            var slotOrder = ['player_a', 'from_captain', 'to_captain', 'player_b'];
+            host.innerHTML = list.map(function (r) {
+                var titleHtml = r.change_type === 'leave'
+                    ? '<b>' + esc(r.player_a_gid) + '</b> 离开 ' + tLink(r.from_team)
+                    : r.change_type === 'join'
+                        ? '<b>' + esc(r.player_a_gid) + '</b> 加入 ' + tLink(r.to_team)
+                        : r.change_type === 'swap'
+                            ? '<b>' + esc(r.player_a_gid) + '</b>（' + tLink(r.from_team) + '）↔ <b>' + esc(r.player_b_gid) + '</b>（' + tLink(r.to_team) + '）'
+                            : '<b>' + esc(r.player_a_gid) + '</b>：' + tLink(r.from_team) + ' → ' + tLink(r.to_team);
+                var ap = (r.approvals && typeof r.approvals === 'object') ? r.approvals : {};
+                var chips = slotOrder.map(function (k) {
+                    var s = ap[k]; if (!s || !s.required) return '';
+                    var cls = s.status === 'approved' ? 'ok' : s.status === 'rejected' ? 'no' : 'wait';
+                    var mk = s.status === 'approved' ? '✓' : s.status === 'rejected' ? '✕' : '⏳';
+                    return '<span class="adm-rcr-chip ' + cls + '">' + mk + ' ' + esc(s.label || k) + '</span>';
+                }).join('');
+                var dispSt = ((r.status === 'awaiting_admin' || r.status === 'awaiting_parties') && r.expires_at && new Date(r.expires_at).getTime() <= now) ? 'expired' : r.status;
+                var warnHtml = '';
+                if ((r.status === 'awaiting_admin' || r.status === 'awaiting_parties') && (r.change_type === 'leave' || r.change_type === 'transfer') && r.from_team && (teamCounts[r.from_team] || 0) <= 5) {
+                    warnHtml = '<div class="adm-rcr-warn">⚠ 软提醒：通过后「' + esc(r.from_team) + '」人数将变为 ' + Math.max(0, (teamCounts[r.from_team] || 0) - 1) + ' 人（不足 5 人）。</div>';
+                }
+                var dt = String(r.decided_at || r.created_at || '').slice(0, 16).replace('T', ' ');
+                var actHtml = '';
+                if (rcrAdmTab === 'awaiting_admin') {
+                    actHtml = '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;">' +
+                        '<input type="text" class="input" data-rcr-note="' + r.id + '" aria-label="终审备注 #' + r.id + '" placeholder="备注（驳回建议填写，选填）" style="flex:1;min-width:160px;height:30px;margin:0;font-size:12.5px;">' +
+                        '<button type="button" class="btn btn-primary btn-sm" data-rcr-adm-ok="' + r.id + '">终审通过</button>' +
+                        '<button type="button" class="btn btn-ghost btn-sm" data-rcr-adm-no="' + r.id + '">驳回</button></div>';
+                } else if (rcrAdmTab === 'awaiting_parties' && isAdmin) {
+                    actHtml = '<div style="display:flex;justify-content:flex-end;">' +
+                        '<button type="button" class="btn btn-ghost btn-sm" data-rcr-adm-cancel="' + r.id + '">强制撤回</button></div>';
+                }
+                return '<div class="adm-rcr-card">' +
+                    '<div class="flex-between" style="flex-wrap:wrap;gap:8px;">' +
+                        '<span style="font-size:14px;color:var(--pure-white);display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                            '<span class="badge badge-quiet">' + esc(RCR_TYPE_ZH[r.change_type] || r.change_type) + '</span>' + titleHtml +
+                        '</span>' +
+                        (RCR_ST_BADGE[dispSt] || '') +
+                    '</div>' +
+                    (chips ? '<div class="adm-rcr-chips">' + chips + '</div>' : '') +
+                    warnHtml +
+                    (r.reason ? '<div class="smoke" style="font-size:12px;">申请说明：' + esc(r.reason) + '</div>' : '') +
+                    '<div class="smoke" style="font-size:11.5px;">#' + r.id + ' · ' + esc(r.group || '未分组') + ' · 发起人：' + esc(r.requester_name || '—') + ' · ' + esc(dt) +
+                        (r.admin_note ? ' · 审批备注：' + esc(r.admin_note) : '') + '</div>' +
+                    actHtml +
+                '</div>';
+            }).join('');
+
+            host.querySelectorAll('[data-rcr-adm-ok],[data-rcr-adm-no]').forEach(function (b) {
+                b.addEventListener('click', function () {
+                    var approve = b.hasAttribute('data-rcr-adm-ok');
+                    var id = Number(approve ? b.dataset.rcrAdmOk : b.dataset.rcrAdmNo);
+                    var nEl = host.querySelector('[data-rcr-note="' + id + '"]');
+                    var note = nEl ? (nEl.value || '').trim() : '';
+                    var cur = HWAuth.getSession();
+                    if (!cur) return;
+                    b.disabled = true;
+                    sb2().rpc('decide_roster_change', {
+                        p_actor_id: cur.id,
+                        p_request_id: id,
+                        p_decision: approve ? 'approve' : 'reject',
+                        p_note: note,
+                        p_session_token: HWAuth.getSessionToken()
+                    }).then(function (r) {
+                        if (r.error || (r.data && r.data.error)) {
+                            HWLayout.toast('操作失败：' + ((r.data && r.data.error) || r.error.message), 'err');
+                            b.disabled = false;
+                            return;
+                        }
+                        var warns = (r.data && Array.isArray(r.data.warnings) && r.data.warnings.length) ? ('（提醒：' + r.data.warnings.join('；') + '）') : '';
+                        HWLayout.toast(approve ? ('已终审通过，花名册已原子更新' + warns) : '已驳回该申请并通知相关方');
+                        loadRosterRequests();
+                        if (typeof loadAudit === 'function') loadAudit();
+                    });
+                });
+            });
+            host.querySelectorAll('[data-rcr-adm-cancel]').forEach(function (b) {
+                b.addEventListener('click', function () {
+                    var id = Number(b.dataset.rcrAdmCancel);
+                    var cur = HWAuth.getSession();
+                    if (!cur) return;
+                    HWLayout.confirmDialog({ title: '强制撤回申请 #' + id, message: '确定强制撤回这条尚未完成确认的申请吗？', okText: '确认撤回', danger: true })
+                        .then(function (ok) {
+                            if (!ok) return;
+                            sb2().rpc('cancel_roster_change', {
+                                p_actor_id: cur.id, p_request_id: id, p_session_token: HWAuth.getSessionToken()
+                            }).then(function (r) {
+                                if (r.error || (r.data && r.data.error)) {
+                                    HWLayout.toast('撤回失败：' + ((r.data && r.data.error) || r.error.message), 'err');
+                                    return;
+                                }
+                                HWLayout.toast('已撤回申请 #' + id);
+                                loadRosterRequests();
+                                if (typeof loadAudit === 'function') loadAudit();
+                            });
+                        });
+                });
+            });
+        }).catch(function () { host.innerHTML = '<div class="empty-state">加载人员异动申请失败。</div>'; });
     }
 
 

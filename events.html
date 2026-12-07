@@ -4,6 +4,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>HWVCTS — 活动大厅</title>
+  <meta name="description" content="浏览 HWVCTS 历届与进行中的无畏契约赛事活动，在线报名与导出赛程日历。">
+  <meta property="og:title" content="活动中心 · HWVCTS">
+  <meta property="og:description" content="浏览 HWVCTS 历届与进行中的无畏契约赛事活动，在线报名与导出赛程日历。">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#ff4655">
+  <link rel="manifest" href="manifest.json">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -844,8 +850,8 @@
                             HWLayout.notifyUser(target.id, '你获得了新荣誉', '「' + title + '」· ' + (ev.title || ''), 'player.html?name=' + encodeURIComponent(playerName));
                         }
                         try {
-                            sb.from('audit_log').insert([{ actor_id: (HWAuth.getSession() || {}).id, actor_role: (HWAuth.getSession() || {}).role || '', action: 'honor.award', target_type: 'event', target_id: String(ev.id), detail: { player: playerName, title: title } }]).then(function () {}, function () {});
-                        } catch (e) { /* 审计表未就绪不阻断 */ }
+                            HWLayout.writeAudit('honor.award', 'event', ev.id, { player: playerName, title: title });
+                        } catch (e) { /* 审计接口未就绪不阻断 */ }
                     })
                     .catch(function (e) { if (e.message !== 'dup') HWLayout.toast('发放失败: ' + (e.message || e), 'err'); });
             });
@@ -987,7 +993,10 @@
                 '<div class="dt-pane" data-pane="overview">' +
                 (ev.description ? '<div class="desc-block">' + esc(ev.description) + '</div>' : '<div class="empty-state" style="padding:16px 0;">暂无活动简介。</div>') +
                 (ev.rules ? '<div class="section-label">赛制 / 规则</div><div class="desc-block">' + esc(ev.rules) + '</div>' : '') +
-                (ev.start_time ? '<div style="margin-top:14px;"><button class="btn btn-ghost btn-sm" id="ev-ics" type="button">导出 .ics 日历</button></div>' : '') +
+                '<div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">' +
+                (ev.start_time ? '<button class="btn btn-ghost btn-sm" id="ev-ics" type="button">导出 .ics 日历</button>' : '') +
+                '<button class="btn btn-ghost btn-sm" id="ev-share-card" type="button">导出分享卡</button>' +
+                '</div>' +
                 '</div>' +
                 '<div class="dt-pane" data-pane="roster" hidden>' +
                 (isAdmin() || evOrganizer(ev) ? '<div style="margin-bottom:8px;"><a href="review.html?event=' + ev.id + '" style="font-size:12px; color:var(--info-blue);">审核报名 →</a></div>' : '') +
@@ -1032,6 +1041,52 @@
                 if (pane) HWLayout.stagger(pane, ':scope > *');
             }
             document.getElementById('detail-close').addEventListener('click', closeDetail);
+            var shareEvBtn = document.getElementById('ev-share-card');
+            if (shareEvBtn) shareEvBtn.addEventListener('click', function () {
+                try {
+                    var cv = document.createElement('canvas');
+                    cv.width = 960; cv.height = 500;
+                    var ctx = cv.getContext('2d');
+                    var bg = ctx.createLinearGradient(0, 0, 960, 500);
+                    bg.addColorStop(0, '#0b0d10'); bg.addColorStop(1, '#1a1f28');
+                    ctx.fillStyle = bg; ctx.fillRect(0, 0, 960, 500);
+                    ctx.fillStyle = '#ff4655'; ctx.fillRect(0, 0, 960, 6);
+                    ctx.fillStyle = '#ff4655'; ctx.font = 'bold 14px sans-serif';
+                    ctx.fillText('HWVCTS · ' + (TYPE_LABEL[ev.event_type] || ev.event_type || '赛事活动') + (ev.season ? ' · ' + ev.season : ''), 52, 64);
+                    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 40px sans-serif';
+                    ctx.fillText(String(ev.title || '').slice(0, 26), 52, 126);
+                    ctx.fillStyle = '#9aa3b2'; ctx.font = '18px sans-serif';
+                    ctx.fillText('状态：' + st.label + '   ·   赛制：' + (ev.format || '—') + '   ·   已报名：' + (slots ? regs.length + ' / ' + slots : regs.length + '（不限）'), 52, 174);
+                    var infoBoxes = [
+                        ['开赛时间', fmtTime(ev.start_time)],
+                        ['报名截止', ev.reg_deadline ? fmtTime(ev.reg_deadline) : '不限'],
+                        ['分组数量', (ev.group_count || 1) + ' 组']
+                    ];
+                    infoBoxes.forEach(function (b, i) {
+                        var bx = 52 + i * 288, by = 224;
+                        ctx.fillStyle = '#141820'; ctx.strokeStyle = '#2a303c'; ctx.lineWidth = 1.5;
+                        ctx.fillRect(bx, by, 268, 118); ctx.strokeRect(bx, by, 268, 118);
+                        ctx.fillStyle = '#8b94a4'; ctx.font = '14px sans-serif'; ctx.fillText(b[0], bx + 20, by + 38);
+                        ctx.fillStyle = '#ffffff'; ctx.font = 'bold 20px sans-serif'; ctx.fillText(String(b[1] || '待定').slice(0, 18), bx + 20, by + 84);
+                    });
+                    if (ev.description) {
+                        ctx.fillStyle = '#cfd5df'; ctx.font = '16px sans-serif';
+                        ctx.fillText(String(ev.description).replace(/\s+/g, ' ').slice(0, 52), 52, 396);
+                    }
+                    ctx.fillStyle = '#6f7785'; ctx.font = '13px monospace';
+                    ctx.fillText('HWVCTS 赛事中心 · ' + (window.location.origin + window.location.pathname + '?open=' + ev.id), 52, 462);
+                    var a = document.createElement('a');
+                    a.download = 'HWVCTS-event-' + ev.id + '.png';
+                    a.href = cv.toDataURL('image/png');
+                    a.click();
+                    HWLayout.toast('已导出赛事分享卡 PNG');
+                } catch (err) {
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                        navigator.clipboard.writeText(window.location.origin + window.location.pathname + '?open=' + ev.id);
+                        HWLayout.toast('已复制活动链接', 'info');
+                    }
+                }
+            });
             var icsBtn = document.getElementById('ev-ics');
             if (icsBtn) icsBtn.addEventListener('click', function () {
                 HWLayout.exportIcs('event-' + ev.id + '.ics', [{
@@ -1106,7 +1161,7 @@
                     var me = HWAuth.getSession();
                     var patch = { status: 'deleted' };
                     var done = function () {
-                        try { sb.from('audit_log').insert([{ actor_id: me ? me.id : null, actor_role: me ? me.role : '', action: 'event.delete', target_type: 'event', target_id: String(ev.id), detail: { title: ev.title || '' } }]).then(function () {}, function () {}); } catch (e) {}
+                        try { HWLayout.writeAudit('event.delete', 'event', ev.id, { title: ev.title || '' }); } catch (e) {}
                         if (ev.organizer_id && (!me || String(ev.organizer_id) !== String(me.id))) {
                             HWLayout.notifyUser(ev.organizer_id, '活动已被管理员删除', '「' + (ev.title || '') + '」已被删除，如有疑问请联系管理员。', 'events.html');
                         }

@@ -4,6 +4,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>选手主页 · HWVCTS</title>
+  <meta name="description" content="跨赛季生涯数据、雷达图、地图胜率、位置分布、英雄战绩与可导出分享卡。">
+  <meta property="og:title" content="选手档案 · HWVCTS">
+  <meta property="og:description" content="跨赛季生涯数据、雷达图、地图胜率、位置分布、英雄战绩与可导出分享卡。">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#ff4655">
+  <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700;900&display=swap">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -235,7 +241,10 @@
                     <div style="padding:24px;">
                         <div class="flex-between" style="margin-bottom:14px;">
                             <h2 class="tc-title">生涯数据详情</h2>
-                            <span class="eyebrow">Detail</span>
+                            <div style="display:flex;align-items:center;gap:8px;">
+                                <button type="button" class="btn btn-ghost btn-sm" id="share-card-btn" title="导出选手生涯战绩卡片图片">战绩分享卡</button>
+                                <span class="eyebrow">Detail</span>
+                            </div>
                         </div>
                         <div class="summary-list" id="summary-list-content"><p class="smoke">正在计算数据…</p></div>
                     </div>
@@ -278,10 +287,22 @@
                     </div>
                     <div class="table-wrap">
                         <table id="character-stats-table" class="data-table">
+                            <caption class="sr-only">选手各角色平均数据</caption>
                             <thead><tr><th>角色</th><th class="num">出场</th><th class="num">ACS</th><th class="num">每局击杀</th><th class="num">每局死亡</th><th class="num">每局助攻</th><th class="num">首杀</th><th class="num">首杀率</th><th class="num">每回合击杀</th><th class="num">每回合死亡</th><th class="num">每回合助攻</th></tr></thead>
                             <tbody id="character-stats-body"></tbody>
                         </table>
                     </div>
+                    </div>
+                </section>
+
+                <section class="table-card" id="map-role-stats-section">
+                    <div style="padding:24px;">
+                        <div class="flex-between" style="margin-bottom:14px;">
+                            <h2 class="tc-title">地图池胜率与定位分布</h2>
+                            <span class="eyebrow">Maps &amp; Roles</span>
+                        </div>
+                        <div id="role-dist-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:16px;"></div>
+                        <div id="map-stats-content"><p class="smoke">正在统计地图池…</p></div>
                     </div>
                 </section>
                 
@@ -315,14 +336,17 @@
     const supabaseClient = HWLayout.supa(); /* 连接配置收敛：js/layout.js 唯一出处 */
 
     
-    let currentUserIP = null;
-
-    async function getUserIP() {
-        if (currentUserIP) return currentUserIP;
-        try { const response = await fetch('https://api64.ipify.org?format=json'); const data = await response.json(); currentUserIP = data.ip; return currentUserIP; } 
-        catch (error) { console.error("无法获取IP地址:", error); return null; }
+    function currentCommentSession() {
+        return (typeof HWAuth !== 'undefined' && HWAuth.getSession) ? HWAuth.getSession() : null;
     }
-    
+
+    function canDeleteComment(comment) {
+        const sess = currentCommentSession();
+        if (!sess || !sess.id) return false;
+        if (typeof HWLayout !== 'undefined' && HWLayout.isAdminNow && HWLayout.isAdminNow()) return true;
+        return comment.user_id != null && String(comment.user_id) === String(sess.id);
+    }
+
     async function fetchAllComments(uniquePlayerKey) {
         let commentQuery = supabaseClient.from('s6_comments').select('*').eq('player_key', uniquePlayerKey).order('created_at', { ascending: true });
         const { data, error } = await commentQuery;
@@ -358,7 +382,7 @@
                          <div style="margin-left:auto; display:flex; gap:5px;">
                              <button class="reply-comment-btn" data-comment-id="${comment.id}">回复</button>
                              <button class="reply-comment-btn report-comment-btn" data-comment-id="${comment.id}">举报</button>
-                            ${comment.ip === currentUserIP ? `<button class="delete-comment-btn" data-comment-id="${comment.id}">删除</button>` : ''}
+                            ${canDeleteComment(comment) ? `<button class="delete-comment-btn" data-comment-id="${comment.id}">删除</button>` : ''}
                         </div>
                     </div>
                     <p class="comment-body">${escapeHTML(comment.content)}</p>
@@ -387,12 +411,67 @@
             const commentId = parseInt(event.target.dataset.commentId, 10);
             const sess = (typeof HWAuth !== 'undefined') ? HWAuth.getSession() : null;
             if (!sess) { HWLayout.toast('请先登录再举报', 'err'); if (HWAuth.openModal) HWAuth.openModal({ stay: true }).catch(() => {}); return; }
-            const reason = window.prompt('举报原因（必填）：', '') || '';
-            if (!reason.trim()) return;
-            const r = await supabaseClient.from('comment_reports').insert([{ comment_id: commentId, season: 's6', reporter_id: sess.id, reason: reason.trim() }]);
+            /* BIZ-10：同一用户禁止重复举报同一评论，并用站内统一样式弹窗替代 window.prompt */
+            try {
+                const dup = await supabaseClient.from('comment_reports')
+                    .select('id').eq('comment_id', commentId).eq('reporter_id', sess.id).limit(1);
+                if (dup && !dup.error && dup.data && dup.data.length) {
+                    HWLayout.toast('你已举报过这条评论，管理员会尽快处理', 'info');
+                    return;
+                }
+            } catch (e) { /* 查重失败不阻断 */ }
+            const reason = await openReportReasonModal_();
+            if (!reason) return;
+            const r = await supabaseClient.from('comment_reports').insert([{
+                comment_id: commentId, season: window.currentSeason || 's6', reporter_id: sess.id, reason: reason
+            }]);
             if (r.error) { HWLayout.toast('举报失败（请先执行 install.sql）: ' + r.error.message, 'err'); return; }
             HWLayout.toast('举报已提交，管理员会处理');
         }); });
+    }
+
+    function openReportReasonModal_() {
+        return new Promise((resolve) => {
+            const ov = document.createElement('div');
+            ov.className = 'modal-backdrop visible';
+            ov.setAttribute('role', 'dialog');
+            ov.setAttribute('aria-modal', 'true');
+            ov.setAttribute('aria-label', '举报评论');
+            ov.innerHTML =
+                '<div class="modal-panel" style="max-width:420px;">' +
+                '  <button class="modal-close" type="button" aria-label="关闭">&times;</button>' +
+                '  <span class="modal-eyebrow">Moderation</span>' +
+                '  <h3 class="modal-header">举报这条评论</h3>' +
+                '  <div class="modal-body">' +
+                '    <label for="hw-rpt-reason" class="smoke" style="display:block;font-size:12.5px;margin-bottom:6px;">请简述举报原因（必填，最多 200 字）</label>' +
+                '    <textarea id="hw-rpt-reason" class="input" rows="3" maxlength="200" placeholder="例如：人身攻击、广告刷屏、泄露隐私…" style="width:100%;resize:vertical;"></textarea>' +
+                '  </div>' +
+                '  <div class="modal-footer">' +
+                '    <button type="button" class="btn btn-ghost" data-act="cancel">取消</button>' +
+                '    <button type="button" class="btn btn-primary" data-act="ok">提交举报</button>' +
+                '  </div>' +
+                '</div>';
+            let done = false;
+            const close = (val) => {
+                if (done) return;
+                done = true;
+                document.removeEventListener('keydown', onKey);
+                if (ov.parentNode) ov.parentNode.removeChild(ov);
+                resolve(val);
+            };
+            const onKey = (e) => { if (e.key === 'Escape') close(''); };
+            document.addEventListener('keydown', onKey);
+            ov.addEventListener('click', (e) => { if (e.target === ov) close(''); });
+            ov.querySelector('.modal-close').addEventListener('click', () => close(''));
+            ov.querySelector('[data-act="cancel"]').addEventListener('click', () => close(''));
+            ov.querySelector('[data-act="ok"]').addEventListener('click', () => {
+                const v = (ov.querySelector('#hw-rpt-reason').value || '').trim();
+                if (!v) { HWLayout.toast('请填写举报原因', 'err'); return; }
+                close(v);
+            });
+            document.body.appendChild(ov);
+            setTimeout(() => { const ta = ov.querySelector('#hw-rpt-reason'); if (ta) ta.focus(); }, 20);
+        });
     }
     
     function showReplyForm(parentCommentId, uniquePlayerKey) {
@@ -415,37 +494,91 @@
 
     async function handleCommentSubmit(event, uniquePlayerKey, replyData = null) {
         event.preventDefault();
+        const sess = currentCommentSession();
+        if (!sess || !sess.id) {
+            HWLayout.toast('请先登录后再发表评论或评分', 'err');
+            if (typeof HWAuth !== 'undefined' && HWAuth.openModal) {
+                HWAuth.openModal({ stay: true }).catch(() => {});
+            }
+            return;
+        }
         const isReply = !!replyData; const form = isReply ? event.target : document.getElementById('comment-form'); const submitButton = form.querySelector('button[type="submit"]');
 
-        if (!isReply) { const ratingInput = document.getElementById('rating-input'); if (!ratingInput.value) { HWLayout.toast('请选择一个评分！', 'err'); return; } }
+        const parsedRating = isReply ? null : parseInt(document.getElementById('rating-input').value, 10);
+        if (!isReply && (!parsedRating || parsedRating < 1 || parsedRating > 10)) {
+            HWLayout.toast('请选择一个 1~10 的评分！', 'err');
+            return;
+        }
+        const nickRaw = isReply ? replyData.nickname : document.getElementById('nickname-input').value;
+        const nickname = String(nickRaw || sess.nickname || sess.username || '').trim();
+        const content = String(isReply ? replyData.content : document.getElementById('comment-input').value || '').trim();
+        if (!content) { HWLayout.toast('请输入评论内容', 'err'); return; }
+
         submitButton.disabled = true; submitButton.textContent = '提交中...';
 
-        const newComment = {
-            player_key: uniquePlayerKey, nickname: isReply ? replyData.nickname : document.getElementById('nickname-input').value,
-            rating: isReply ? null : parseInt(document.getElementById('rating-input').value),
-            content: isReply ? replyData.content : document.getElementById('comment-input').value,
-            ip: await getUserIP(), parent_id: isReply ? replyData.parent_id : null,
-        };
-        const { error } = await supabaseClient.from('s6_comments').insert([newComment]);
+        let error = null;
+        let updatedExisting = false;
+        /* 同一账号对同一选手仅保留 1 条主评分（防刷分；再次评分直接更新原主评） */
+        if (!isReply) {
+            const ex = await supabaseClient.from('s6_comments')
+                .select('id')
+                .eq('player_key', uniquePlayerKey)
+                .eq('user_id', sess.id)
+                .is('parent_id', null)
+                .not('rating', 'is', null)
+                .maybeSingle()
+                .then(r => r, () => null);
+            if (ex && !ex.error && ex.data && ex.data.id) {
+                const up = await supabaseClient.from('s6_comments')
+                    .update({ nickname: nickname, rating: parsedRating, content: content })
+                    .eq('id', ex.data.id)
+                    .eq('user_id', sess.id);
+                error = up.error;
+                updatedExisting = !error;
+            }
+        }
+        if (!updatedExisting && !error) {
+            const newComment = {
+                player_key: uniquePlayerKey,
+                user_id: sess.id,
+                nickname: nickname,
+                rating: parsedRating,
+                content: content,
+                parent_id: isReply ? replyData.parent_id : null,
+            };
+            const ins = await supabaseClient.from('s6_comments').insert([newComment]);
+            error = ins.error;
+        }
 
         if (!error) {
-            HWLayout.toast('评论已提交');
+            HWLayout.toast(updatedExisting ? '已更新你对该选手的评分与评论' : '评论已提交');
             if (!isReply) { form.reset(); document.getElementById('rating-input').value = ''; setupStarRating(); }
             const updatedComments = await fetchAllComments(uniquePlayerKey);
             displayComments(updatedComments, uniquePlayerKey);
-        } else { console.error('提交失败:', error); HWLayout.toast('提交失败，请稍后再试。', 'err'); }
+        } else { console.error('提交失败:', error); HWLayout.toast('提交失败：' + (error.message || '请稍后再试'), 'err'); }
         submitButton.disabled = false; submitButton.textContent = isReply ? '提交回复' : '提 交 评 论';
     }
 
     async function handleDeleteComment(commentId, uniquePlayerKey) {
-        const { error } = await supabaseClient.from('s6_comments').delete().match({ id: commentId, ip: currentUserIP });
+        const sess = currentCommentSession();
+        if (!sess || !sess.id) { HWLayout.toast('请先登录', 'err'); return; }
+        const isAdm = typeof HWLayout !== 'undefined' && HWLayout.isAdminNow && HWLayout.isAdminNow();
+        let q = supabaseClient.from('s6_comments').delete().eq('id', commentId);
+        if (!isAdm) q = q.eq('user_id', sess.id);
+        const { error } = await q;
         if (!error) { HWLayout.toast('评论已删除'); const updatedComments = await fetchAllComments(uniquePlayerKey); displayComments(updatedComments, uniquePlayerKey); } 
         else { console.error('删除失败:', error); HWLayout.toast('删除失败，请稍后再试。', 'err'); }
     }
 
     function escapeHTML(str) { return str ? str.replace(/[&<>"']/g, match => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[match]) : ''; }
 
-    async function loadComments(uniquePlayerKey) { await getUserIP(); const comments = await fetchAllComments(uniquePlayerKey); displayComments(comments, uniquePlayerKey); }
+    async function loadComments(uniquePlayerKey) {
+        const sess = currentCommentSession();
+        const nickEl = document.getElementById('nickname-input');
+        if (nickEl && sess && !nickEl.value) nickEl.value = sess.nickname || sess.username || '';
+        const comments = await fetchAllComments(uniquePlayerKey);
+        displayComments(comments, uniquePlayerKey);
+    }
     
     function setupStarRating() {
         const starContainer = document.getElementById('star-rating'); const ratingInput = document.getElementById('rating-input');
@@ -584,6 +717,10 @@
             : '<div class="radar-empty">还没有比赛数据。<br>第一次出场后，这里会自动出现生涯平均数据。</div>';
         document.getElementById('character-stats-body').innerHTML =
             '<tr><td colspan="11" class="dim" style="text-align:center;">还没有比赛数据</td></tr>';
+        var rg = document.getElementById('role-dist-grid');
+        if (rg) rg.innerHTML = '';
+        var ms = document.getElementById('map-stats-content');
+        if (ms) ms.innerHTML = '<div class="radar-empty">还没有地图出场数据。</div>';
         document.getElementById('event-stats-content').innerHTML =
             '<div class="radar-empty">' + (diagHtml ? diagHtml : (reason === 'registered'
                 ? '已报名，尚未出场。<br>比赛数据录入后这里会自动更新。'
@@ -609,17 +746,18 @@
         /* 组别不再来自 URL：不同赛季可能在不同组，由数据自己决定 */
         let groupName = '';
 
-        /* 生涯页：不认 season 参数。跨赛季汇总才是"生涯"，
-           旧链接里带的 season/group 只会让同一个人的数据被切碎。 */
-        const CAREER_SEASONS = ['s6', 's5'];
-        window.currentSeason = CAREER_SEASONS[0];   /* 评论写入仍沿用主赛季表 */
+        /* 生涯页：不认 season 参数。跨赛季汇总才是"生涯"，动态读取 seasons 表（含 S7+ 并兜底 s6/s5）。 */
+        const CAREER_SEASONS = await HWLayout.getSeasonKeys();
+        window.currentSeason = CAREER_SEASONS[0] || 's6';   /* 评论写入沿用最新赛季表 */
 
         /* 旧链接兼容：?name=…&group=…&season=s6 → 立即改写成干净的 ?id=<游戏ID>，
            这样分享出去的链接不会再带上会被切碎的参数。 */
+        const redirectedFromAlias = params.get('from') || '';
         (function canonicalize() {
             var clean = new URLSearchParams();
             if (idParam) clean.set('id', idParam);
             else if (playerName) clean.set('name', playerName);
+            if (redirectedFromAlias) clean.set('from', redirectedFromAlias);
             var want = location.pathname + (clean.toString() ? '?' + clean.toString() : '');
             if (location.search && location.search !== '?' + clean.toString()) {
                 try { history.replaceState(null, '', want); } catch (e) { /* 旧浏览器忽略 */ }
@@ -639,7 +777,7 @@
             calls.push(supabaseClient.from(sea + '_matches').select('*').order('match_date', { ascending: true }));
             calls.push(supabaseClient.from(sea + '_player_ids').select('*'));
             calls.push(supabaseClient.from(sea + '_match_schedule')
-                .select('"group", team_a, team_b, match_date, result_status').eq('result_status', 'pending'));
+                .select('"group", team_a, team_b, match_date, result_status').in('result_status', ['pending', 'rejected']));
         });
         let res;
         try { res = await Promise.all(calls); } catch (e) { renderLoadError_(e && e.message ? e.message : e); return; }
@@ -687,6 +825,37 @@
         if (idParam) currentPlayerInfo = (idData || []).find(r => String(r.id) === String(idParam)) || null;
         if (!currentPlayerInfo && playerName) currentPlayerInfo = nameMap[playerName] || null;
         if (!currentPlayerInfo) currentPlayerInfo = await resolveRegistrant_(playerName, idParam);
+        /* HALF-02：直查未命中时查 player_id_aliases → player_identities 自动跳转新游戏 ID */
+        if (!currentPlayerInfo && idParam && !redirectedFromAlias) {
+            try {
+                const escPat = String(idParam).replace(/[\\%_]/g, c => '\\' + c);
+                const ar = await supabaseClient.from('player_id_aliases')
+                    .select('player_key, game_id').ilike('game_id', escPat).limit(1);
+                const pk = ar && !ar.error && ar.data && ar.data[0] && ar.data[0].player_key;
+                if (pk) {
+                    const ir = await supabaseClient.from('player_identities')
+                        .select('current_game_id, real_name').eq('player_key', pk).maybeSingle();
+                    const curGid = ir && !ir.error && ir.data && ir.data.current_game_id;
+                    if (curGid && curGid.toLowerCase() !== String(idParam).toLowerCase()) {
+                        location.replace('player.html?id=' + encodeURIComponent(curGid) + '&from=' + encodeURIComponent(idParam));
+                        return;
+                    }
+                    if (ir && !ir.error && ir.data && ir.data.real_name && nameMap[ir.data.real_name]) {
+                        currentPlayerInfo = nameMap[ir.data.real_name];
+                    }
+                }
+            } catch (e) { /* 别名表未部署时静默忽略 */ }
+        }
+        if (redirectedFromAlias) {
+            const heroHost = document.querySelector('.page-header') || document.querySelector('main');
+            if (heroHost) {
+                const bn = document.createElement('div');
+                bn.className = 'notice';
+                bn.style.marginBottom = '14px';
+                bn.textContent = '已从曾用游戏 ID「' + redirectedFromAlias + '」自动跳转至当前档案。';
+                heroHost.insertBefore(bn, heroHost.firstChild);
+            }
+        }
         /* 花名册/报名档案里都没有 → 仍然按"这个人存在但还没打过比赛"展示 */
         if (!currentPlayerInfo) { renderEmptyProfile_(playerName || idParam); return; }
         if (!playerName) playerName = currentPlayerInfo.name || '';
@@ -910,7 +1079,7 @@
         });
         const series = Object.keys(byEvent).map(evKey => {
             const rows = byEvent[evKey];
-            let kills = 0, deaths = 0, assists = 0, acsSum = 0, acsN = 0, wins = 0, losses = 0, rounds = 0;
+            let kills = 0, deaths = 0, assists = 0, acsSum = 0, acsN = 0, acsWSum = 0, acsRounds = 0, wins = 0, losses = 0, rounds = 0;
             let firstBloods = 0, fbMaps = 0, mapsPlayed = 0;
             const teams = {};
             let firstDate = '';
@@ -936,7 +1105,10 @@
                         const ds = m[tk + '_player' + i + '_data'];
                         const st = parsePlayerData_(ds);
                         if (!st) continue;
-                        if (st.acs > 0) { acsSum += st.acs; acsN++; }
+                        if (st.acs > 0) {
+                            acsSum += st.acs; acsN++;
+                            if (rds > 0) { acsWSum += st.acs * rds; acsRounds += rds; }
+                        }
                         kills += st.k; deaths += st.d; assists += st.a;
                         firstBloods += st.fb;
                         /* 首杀率 = 拿过首杀的图数 / 出场图数（按图记总数） */
@@ -957,7 +1129,7 @@
                 matches: rows.length,
                 wins: wins, losses: losses,
                 winRate: decided ? wins / decided * 100 : 0,
-                acs: acsN ? acsSum / acsN : 0,
+                acs: acsRounds > 0 ? (acsWSum / acsRounds) : (acsN ? acsSum / acsN : 0),
                 kd: deaths ? kills / deaths : kills,
                 kda: deaths ? (kills + assists) / deaths : kills + assists,
                 k_map: rows.length ? kills / rows.length : 0,
@@ -1124,8 +1296,176 @@
         });
         evSeries = aggregateByEvent_(scoped, playerId, evInfo);
         renderEvTable_();
+        renderMapAndRoleStats_(scoped, playerId);
         wireEvView_();
     }
+
+    /* FEAT-04：选手地图池胜率（含攻防半场）与四大定位统计 */
+    function renderMapAndRoleStats_(matches, playerId) {
+        const roleHost = document.getElementById('role-dist-grid');
+        const mapHost = document.getElementById('map-stats-content');
+        if (!roleHost && !mapHost) return;
+        const pidStr = String(playerId);
+        const byMap = {};
+        const byRole = {};
+        (HWLayout.VALORANT_ROLES || ['决斗', '先锋', '控场', '哨卫']).forEach(r => {
+            byRole[r] = { role: r, n: 0, w: 0, l: 0, acsSum: 0, acsN: 0, acsWSum: 0, acsR: 0, k: 0, d: 0, a: 0 };
+        });
+        let hasHalfAny = false;
+        (matches || []).forEach(m => {
+            const sc = String(m.score || '').split(/[/:：]/).map(Number);
+            const hasSc = sc.length === 2 && !isNaN(sc[0]) && !isNaN(sc[1]) && !(sc[0] === 0 && sc[1] === 0);
+            const rds = hasSc ? (sc[0] + sc[1]) : 0;
+            const mapName = m.map ? String(m.map).trim().replace(/^幽邃地库$/, '幽邃地窟').replace(/^避风港$/, '隐世修所') : '未知地图';
+            ['team_a', 'team_b'].forEach(tk => {
+                const isA = tk === 'team_a';
+                for (let p = 1; p <= 5; p++) {
+                    const id = m[tk + '_player' + p + '_id'];
+                    if (id == null || String(id) !== pidStr) continue;
+                    const pd = HWLayout.parsePlayerData(m[tk + '_player' + p + '_data']);
+                    if (!pd) continue;
+                    const myS = hasSc ? (isA ? sc[0] : sc[1]) : 0;
+                    const opS = hasSc ? (isA ? sc[1] : sc[0]) : 0;
+                    const won = hasSc && myS > opS, lost = hasSc && myS < opS;
+                    const rec = byMap[mapName] = byMap[mapName] || { map: mapName, n: 0, w: 0, l: 0, rf: 0, ra: 0, acsSum: 0, acsN: 0, acsWSum: 0, acsR: 0, k: 0, d: 0, a: 0, fb: 0, aw: 0, at: 0, dw: 0, dt: 0 };
+                    rec.n++; rec.k += pd.k; rec.d += pd.d; rec.a += pd.a; rec.fb += pd.fb;
+                    if (hasSc) { rec.rf += myS; rec.ra += opS; if (won) rec.w++; else if (lost) rec.l++; }
+                    if (pd.acs > 0) {
+                        rec.acsSum += pd.acs; rec.acsN++;
+                        if (rds > 0) { rec.acsWSum += pd.acs * rds; rec.acsR += rds; }
+                    }
+                    if (m.half_scores && (m.first_atk === 'a' || m.first_atk === 'b')) {
+                        const hp = String(m.half_scores).split('/');
+                        const h1 = (hp[0] || '').split(':').map(Number), h2 = (hp[1] || '').split(':').map(Number);
+                        const atkFirst = (isA && m.first_atk === 'a') || (!isA && m.first_atk === 'b');
+                        if (h1.length === 2 && !isNaN(h1[0]) && !isNaN(h1[1])) {
+                            hasHalfAny = true;
+                            const my1 = isA ? h1[0] : h1[1], op1 = isA ? h1[1] : h1[0];
+                            if (atkFirst) { rec.aw += my1; rec.at += my1 + op1; } else { rec.dw += my1; rec.dt += my1 + op1; }
+                        }
+                        if (h2.length === 2 && !isNaN(h2[0]) && !isNaN(h2[1])) {
+                            hasHalfAny = true;
+                            const my2 = isA ? h2[0] : h2[1], op2 = isA ? h2[1] : h2[0];
+                            if (atkFirst) { rec.dw += my2; rec.dt += my2 + op2; } else { rec.aw += my2; rec.at += my2 + op2; }
+                        }
+                    }
+                    const ch = m[tk + '_player' + p + '_ch'];
+                    const role = ch && HWLayout.getAgentRole ? HWLayout.getAgentRole(ch) : '';
+                    if (role && byRole[role]) {
+                        const rr = byRole[role];
+                        rr.n++; rr.k += pd.k; rr.d += pd.d; rr.a += pd.a;
+                        if (won) rr.w++; else if (lost) rr.l++;
+                        if (pd.acs > 0) {
+                            rr.acsSum += pd.acs; rr.acsN++;
+                            if (rds > 0) { rr.acsWSum += pd.acs * rds; rr.acsR += rds; }
+                        }
+                    }
+                }
+            });
+        });
+        if (roleHost) {
+            const totalR = Object.values(byRole).reduce((s, r) => s + r.n, 0);
+            roleHost.innerHTML = totalR ? Object.values(byRole).map(r => {
+                const col = (HWLayout.VALORANT_ROLE_META && HWLayout.VALORANT_ROLE_META[r.role] && HWLayout.VALORANT_ROLE_META[r.role].color) || 'var(--coral-pulse)';
+                const pct = totalR ? Math.round(r.n / totalR * 100) : 0;
+                const wr = (r.w + r.l) ? Math.round(r.w / (r.w + r.l) * 100) + '%' : '—';
+                const acs = r.acsR > 0 ? (r.acsWSum / r.acsR).toFixed(1) : (r.acsN ? (r.acsSum / r.acsN).toFixed(1) : '—');
+                return '<div style="padding:12px 14px;border-radius:10px;background:var(--graphite);border:1px solid var(--border);' + (r.n ? '' : 'opacity:.5;') + '">' +
+                    '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">' +
+                    '  <strong style="color:' + col + ';font-size:13.5px;">' + escapeHTML(r.role) + '</strong>' +
+                    '  <span style="font-family:var(--font-mono);font-size:11.5px;color:var(--smoke);">' + r.n + ' 图 (' + pct + '%)</span>' +
+                    '</div>' +
+                    '<div style="font-family:var(--font-mono);font-size:12px;color:var(--ash);">胜率 ' + wr + ' · ACS ' + acs + '</div>' +
+                    '</div>';
+            }).join('') : '';
+        }
+        if (mapHost) {
+            const list = Object.values(byMap).sort((a, b) => b.n - a.n || (b.w - b.l) - (a.w - a.l));
+            if (!list.length) {
+                mapHost.innerHTML = '<div class="empty-block">暂无地图出场数据。</div>';
+            } else {
+                mapHost.innerHTML = '<div class="table-wrap"><table class="data-table"><caption class="sr-only">选手地图池表现</caption><thead><tr>' +
+                    '<th>地图</th><th class="num">出场</th><th class="num">胜/负</th><th class="num">胜率</th><th class="num">回合净胜</th>' +
+                    '<th class="num">ACS</th><th class="num">每局 K/D/A</th><th class="num">首杀</th>' +
+                    (hasHalfAny ? '<th class="num">进攻胜率</th><th class="num">防守胜率</th>' : '') +
+                    '</tr></thead><tbody>' +
+                    list.map(r => {
+                        const dec = r.w + r.l;
+                        const wr = dec ? (r.w / dec * 100).toFixed(1) + '%' : '—';
+                        const diff = r.rf - r.ra;
+                        const acs = r.acsR > 0 ? (r.acsWSum / r.acsR).toFixed(1) : (r.acsN ? (r.acsSum / r.acsN).toFixed(1) : '—');
+                        return '<tr><td class="strong">' + escapeHTML(r.map) + '</td>' +
+                            '<td class="num">' + r.n + '</td>' +
+                            '<td class="num">' + r.w + ' / ' + r.l + '</td>' +
+                            '<td class="num">' + wr + '</td>' +
+                            '<td class="num" style="color:' + (diff > 0 ? 'var(--success-green)' : diff < 0 ? 'var(--tone-coral)' : 'var(--smoke)') + ';">' + (diff > 0 ? '+' : '') + diff + '</td>' +
+                            '<td class="num">' + acs + '</td>' +
+                            '<td class="num">' + (r.k / r.n).toFixed(1) + ' / ' + (r.d / r.n).toFixed(1) + ' / ' + (r.a / r.n).toFixed(1) + '</td>' +
+                            '<td class="num">' + r.fb + '</td>' +
+                            (hasHalfAny ? '<td class="num">' + (r.at ? Math.round(r.aw / r.at * 100) + '%' : '—') + '</td><td class="num">' + (r.dt ? Math.round(r.dw / r.dt * 100) + '%' : '—') + '</td>' : '') +
+                            '</tr>';
+                    }).join('') + '</tbody></table></div>';
+            }
+        }
+    }
+
+    /* FEAT-08：一键生成选手生涯战绩分享 PNG 卡片（纯前端 Canvas） */
+    document.addEventListener('click', function (e) {
+        const btn = e.target && e.target.closest && e.target.closest('#share-card-btn');
+        if (!btn) return;
+        const name = (document.getElementById('player-id-header') || {}).textContent || '选手';
+        const sub = (document.getElementById('player-gid-sub') || {}).textContent || '';
+        const scope = (document.getElementById('career-scope') || {}).textContent || '';
+        const rows = Array.from(document.querySelectorAll('#summary-list-content .summary-row, #summary-list-content .sl-row, #summary-list-content > div')).slice(0, 6).map(el => {
+            const sp = el.querySelectorAll('span, b, strong');
+            return sp.length >= 2 ? [sp[0].textContent.trim(), sp[1].textContent.trim()] : null;
+        }).filter(Boolean);
+        try {
+            const cv = document.createElement('canvas');
+            cv.width = 960; cv.height = 500;
+            const ctx = cv.getContext('2d');
+            if (!ctx) throw new Error('no canvas');
+            const bg = ctx.createLinearGradient(0, 0, 960, 500);
+            bg.addColorStop(0, '#0f1115'); bg.addColorStop(1, '#1a1d24');
+            ctx.fillStyle = bg; ctx.fillRect(0, 0, 960, 500);
+            ctx.fillStyle = '#ff4655'; ctx.fillRect(0, 0, 960, 8);
+            ctx.fillStyle = 'rgba(255,70,85,0.12)';
+            ctx.beginPath(); ctx.arc(840, 120, 190, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#ff4655'; ctx.font = '700 18px sans-serif';
+            ctx.fillText('HWVCTS · VALORANT PLAYER CARD', 54, 68);
+            ctx.fillStyle = '#ffffff'; ctx.font = '700 54px sans-serif';
+            ctx.fillText(name.trim().slice(0, 18), 54, 140);
+            ctx.fillStyle = '#9ca3af'; ctx.font = '400 22px sans-serif';
+            ctx.fillText((sub.trim() || scope.trim()).slice(0, 48), 54, 180);
+            ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(54, 212); ctx.lineTo(906, 212); ctx.stroke();
+            const stats = rows.length ? rows : [['状态', '暂无完整比赛数据']];
+            stats.forEach((st, i) => {
+                const col = i % 3, row = Math.floor(i / 3);
+                const x = 54 + col * 290, y = 248 + row * 104;
+                ctx.fillStyle = 'rgba(255,255,255,0.04)';
+                ctx.fillRect(x, y, 266, 84);
+                ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+                ctx.strokeRect(x, y, 266, 84);
+                ctx.fillStyle = '#9ca3af'; ctx.font = '400 16px sans-serif';
+                ctx.fillText(st[0].slice(0, 14), x + 18, y + 30);
+                ctx.fillStyle = i === 0 ? '#ff4655' : '#ffffff'; ctx.font = '700 30px monospace';
+                ctx.fillText(st[1].slice(0, 14), x + 18, y + 66);
+            });
+            ctx.fillStyle = '#6b7280'; ctx.font = '400 15px monospace';
+            ctx.fillText(window.location.href.slice(0, 76), 54, 472);
+            const url = cv.toDataURL('image/png');
+            const a = document.createElement('a');
+            a.href = url; a.download = 'HWVCTS-' + name.trim().replace(/[^\w\u4e00-\u9fa5-]+/g, '_') + '.png';
+            document.body.appendChild(a); a.click(); document.body.removeChild(a);
+            if (HWLayout.toast) HWLayout.toast('已导出选手战绩分享卡 PNG');
+        } catch (err) {
+            const text = '【HWVCTS 选手卡片】' + name.trim() + (sub ? ' (' + sub.trim() + ')' : '') + ' — ' + window.location.href;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(() => HWLayout.toast && HWLayout.toast('已复制战绩分享文案')).catch(() => {});
+            }
+        }
+    });
 
     var playerTrendMap = {};   /* P13i：每名选手按时间序的单场 ACS */
     /**
@@ -1172,14 +1512,7 @@
     /* 选手每图数据：'ACS/K/D/A' 或 'ACS/K/D/A/首杀'。
        首杀是后加的，老的 4 段数据必须照常能读 —— 缺段按 0 计。 */
     function parsePlayerData_(raw) {
-        if (raw == null || raw === '') return null;
-        const parts = String(raw).split('/').map(Number);
-        if (parts.length < 4 || parts.slice(0, 4).some(isNaN)) return null;
-        return {
-            acs: parts[0], k: parts[1], d: parts[2], a: parts[3],
-            fb: parts.length >= 5 && !isNaN(parts[4]) ? parts[4] : 0,
-            hasFb: parts.length >= 5 && !isNaN(parts[4])
-        };
+        return HWLayout.parsePlayerData(raw);
     }
 
     /* 是否拿到首杀（按图记总数：这张图他拿过首杀） */
@@ -1188,11 +1521,17 @@
         return !!(st && st.fb > 0);
     }
 
+    function calcWeightedAcs_(s) {
+        if (!s) return 0;
+        if (s.acsRounds > 0) return s.acsWSum / s.acsRounds;
+        return s.acsMatchCount > 0 ? s.acs / s.acsMatchCount : 0;
+    }
+
     /* 把同一个人在多个赛季的聚合条目并成一份生涯数据 */
     function mergeCareerEntries_(parts) {
         const out = { id: parts[0].id, group: parts[0].group, team: parts[0].team,
             groups: {}, teams: {}, by_character: {},
-            total_stats: { kills: 0, deaths: 0, assists: 0, acs: 0, matchCount: 0, acsMatchCount: 0, totalRounds: 0, firstBloods: 0, fbMaps: 0 } };
+            total_stats: { kills: 0, deaths: 0, assists: 0, acs: 0, acsWSum: 0, acsRounds: 0, matchCount: 0, acsMatchCount: 0, totalRounds: 0, firstBloods: 0, fbMaps: 0 } };
         parts.forEach(p => {
             ['groups', 'teams'].forEach(f => {
                 Object.keys(p[f] || {}).forEach(k => { out[f][k] = (out[f][k] || 0) + p[f][k]; });
@@ -1200,7 +1539,7 @@
             Object.keys(p.by_character || {}).forEach(ch => {
                 const src = p.by_character[ch];
                 const dst = out.by_character[ch] = out.by_character[ch] ||
-                    { kills: 0, deaths: 0, assists: 0, acs: 0, matchCount: 0, acsMatchCount: 0, totalRounds: 0, firstBloods: 0, fbMaps: 0 };
+                    { kills: 0, deaths: 0, assists: 0, acs: 0, acsWSum: 0, acsRounds: 0, matchCount: 0, acsMatchCount: 0, totalRounds: 0, firstBloods: 0, fbMaps: 0 };
                 Object.keys(dst).forEach(k => { dst[k] += (src[k] || 0); });
             });
             const t = p.total_stats || {};
@@ -1245,13 +1584,16 @@
                     if (!playerData[uniquePlayerKey]) {
                         playerData[uniquePlayerKey] = { id: playerId, group: match.group, team: teamName,
                             groups: {}, teams: {},
-                            total_stats: { kills: 0, deaths: 0, assists: 0, acs: 0, matchCount: 0, acsMatchCount: 0, totalRounds: 0, firstBloods: 0, fbMaps: 0 }, by_character: {} };
+                            total_stats: { kills: 0, deaths: 0, assists: 0, acs: 0, acsWSum: 0, acsRounds: 0, matchCount: 0, acsMatchCount: 0, totalRounds: 0, firstBloods: 0, fbMaps: 0 }, by_character: {} };
                     }
                     var __pe = playerData[uniquePlayerKey];
                     if (match.group) __pe.groups[match.group] = (__pe.groups[match.group] || 0) + 1;
                     if (teamName) __pe.teams[teamName] = (__pe.teams[teamName] || 0) + 1;
                     const playerEntry = playerData[uniquePlayerKey]; playerEntry.team = teamName; const p_stats = playerEntry.total_stats;
-                    if (stats.acs > 0) { p_stats.acs += stats.acs; p_stats.acsMatchCount++; }
+                    if (stats.acs > 0) {
+                        p_stats.acs += stats.acs; p_stats.acsMatchCount++;
+                        if (totalRounds > 0) { p_stats.acsWSum += stats.acs * totalRounds; p_stats.acsRounds += totalRounds; }
+                    }
                     p_stats.kills += stats.k; p_stats.deaths += stats.d; p_stats.assists += stats.a;
                     p_stats.matchCount++; p_stats.totalRounds += totalRounds;
                     p_stats.firstBloods += stats.fb;
@@ -1260,9 +1602,12 @@
 
                     if (playerCh) {
                         const charName = String(playerCh).trim();
-                        if (!playerEntry.by_character[charName]) { playerEntry.by_character[charName] = { kills: 0, deaths: 0, assists: 0, acs: 0, matchCount: 0, acsMatchCount: 0, totalRounds: 0, firstBloods: 0, fbMaps: 0 }; }
+                        if (!playerEntry.by_character[charName]) { playerEntry.by_character[charName] = { kills: 0, deaths: 0, assists: 0, acs: 0, acsWSum: 0, acsRounds: 0, matchCount: 0, acsMatchCount: 0, totalRounds: 0, firstBloods: 0, fbMaps: 0 }; }
                         const charStats = playerEntry.by_character[charName];
-                        if (stats.acs > 0) { charStats.acs += stats.acs; charStats.acsMatchCount++; }
+                        if (stats.acs > 0) {
+                            charStats.acs += stats.acs; charStats.acsMatchCount++;
+                            if (totalRounds > 0) { charStats.acsWSum += stats.acs * totalRounds; charStats.acsRounds += totalRounds; }
+                        }
                         charStats.kills += stats.k; charStats.deaths += stats.d; charStats.assists += stats.a;
                         charStats.matchCount++; charStats.totalRounds += totalRounds;
                         charStats.firstBloods += stats.fb;
@@ -1285,7 +1630,7 @@
             if (!wanted || pg.some(g => wanted.indexOf(g) !== -1)) {
                 const stats = p.total_stats; if (stats.matchCount === 0 || stats.totalRounds === 0) continue;
                 groupPlayersForRank.push({ 
-                    id: p.id, acs: stats.acsMatchCount > 0 ? stats.acs / stats.acsMatchCount : 0, 
+                    id: p.id, acs: calcWeightedAcs_(stats), 
                     k_map: stats.kills / stats.matchCount, d_map: stats.deaths / stats.matchCount, a_map: stats.assists / stats.matchCount, 
                     k_round: stats.kills / stats.totalRounds, d_round: stats.deaths / stats.totalRounds, a_round: stats.assists / stats.totalRounds, 
                     survival_rate: 1 - (stats.deaths / stats.totalRounds), kda: stats.deaths > 0 ? (stats.kills + stats.assists) / stats.deaths : (stats.kills + stats.assists), 
@@ -1296,7 +1641,7 @@
                     const charStats = p.by_character[charName]; if (charStats.matchCount === 0) continue;
                     if (!statsByCharacter[charName]) statsByCharacter[charName] = [];
                     statsByCharacter[charName].push({ 
-                        id: p.id, acs: charStats.acsMatchCount > 0 ? charStats.acs / charStats.acsMatchCount : 0, 
+                        id: p.id, acs: calcWeightedAcs_(charStats), 
                         k_map: charStats.kills / charStats.matchCount, d_map: charStats.deaths / charStats.matchCount, a_map: charStats.assists / charStats.matchCount, 
                         k_round: charStats.totalRounds > 0 ? charStats.kills / charStats.totalRounds : 0, d_round: charStats.totalRounds > 0 ? charStats.deaths / charStats.totalRounds : 0, a_round: charStats.totalRounds > 0 ? charStats.assists / charStats.totalRounds : 0, 
                         fb_map: (charStats.firstBloods || 0) / charStats.matchCount,
@@ -1333,7 +1678,7 @@
 
     function renderSummaryList(playerData, playerId, groupPlayersForRank) {
         const playerAverages = { 
-            acs: playerData.total_stats.acsMatchCount > 0 ? playerData.total_stats.acs / playerData.total_stats.acsMatchCount : 0, 
+            acs: calcWeightedAcs_(playerData.total_stats), 
             k_map: playerData.total_stats.matchCount > 0 ? playerData.total_stats.kills / playerData.total_stats.matchCount : 0, d_map: playerData.total_stats.matchCount > 0 ? playerData.total_stats.deaths / playerData.total_stats.matchCount : 0, a_map: playerData.total_stats.matchCount > 0 ? playerData.total_stats.assists / playerData.total_stats.matchCount : 0, 
             k_round: playerData.total_stats.totalRounds > 0 ? playerData.total_stats.kills / playerData.total_stats.totalRounds : 0, d_round: playerData.total_stats.totalRounds > 0 ? playerData.total_stats.deaths / playerData.total_stats.totalRounds : 0, a_round: playerData.total_stats.totalRounds > 0 ? playerData.total_stats.assists / playerData.total_stats.totalRounds : 0, 
             fb_map: playerData.total_stats.matchCount > 0 ? (playerData.total_stats.firstBloods || 0) / playerData.total_stats.matchCount : 0,
@@ -1342,7 +1687,7 @@
         const row = (label, val, rank) =>
             '<div><span>' + label + '</span><span>' + val + ' <span class="rank-top">' + rank + '</span></span></div>';
         document.getElementById('summary-list-content').innerHTML =
-            row('平均 ACS', playerAverages.acs.toFixed(2), getRank(playerId, 'acs', groupPlayersForRank)) +
+            row('<span title="按回合加权平均 ACS（无回合比分时按图平均）">平均 ACS</span>', playerAverages.acs.toFixed(2), getRank(playerId, 'acs', groupPlayersForRank)) +
             row('每局击杀', playerAverages.k_map.toFixed(2), getRank(playerId, 'k_map', groupPlayersForRank)) +
             row('每局死亡', playerAverages.d_map.toFixed(2), getRank(playerId, 'd_map', groupPlayersForRank, true)) +
             row('每局助攻', playerAverages.a_map.toFixed(2), getRank(playerId, 'a_map', groupPlayersForRank)) +
@@ -1364,7 +1709,7 @@
         const tableBody = document.getElementById('character-stats-body'); tableBody.innerHTML = '';
         Object.entries(playerData.by_character).sort(([,a],[,b]) => b.matchCount - a.matchCount).forEach(([charName, stats]) => {
             const avg = { 
-                acs: stats.acsMatchCount > 0 ? stats.acs / stats.acsMatchCount : 0, 
+                acs: calcWeightedAcs_(stats), 
                 k_map: stats.matchCount > 0 ? stats.kills / stats.matchCount : 0, d_map: stats.matchCount > 0 ? stats.deaths / stats.matchCount : 0, a_map: stats.matchCount > 0 ? stats.assists / stats.matchCount : 0, 
                 k_round: stats.totalRounds > 0 ? stats.kills / stats.totalRounds : 0, d_round: stats.totalRounds > 0 ? stats.deaths / stats.totalRounds : 0, a_round: stats.totalRounds > 0 ? stats.assists / stats.totalRounds : 0, 
                 fb_map: stats.matchCount > 0 ? (stats.firstBloods || 0) / stats.matchCount : 0,

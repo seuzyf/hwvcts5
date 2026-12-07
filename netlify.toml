@@ -5,7 +5,7 @@
   publish = "dist"
 
 [build.environment]
-  NODE_VERSION = "20"
+  NODE_VERSION = "22"
 
 # HTML 不缓存：改了就能立刻看到，不用等 CDN 过期
 [[headers]]

@@ -210,7 +210,7 @@ begin
     select array_agg(id order by id) into v_echo    from public.s6_player_ids where team = 'Echo';
     select id into v_ev from public.events where code = 'EVT-S6-01';
 
-    if not exists (select 1 from public.s6_matches where "group" = '传奇组' and stage = '小组赛' and map = '避风港') then
+    if not exists (select 1 from public.s6_matches where "group" = '传奇组' and stage = '小组赛' and map = '隐世修所') then
         insert into public.s6_matches
         ("group", stage, match_date, map, score, team_a, team_b, event_id,
          team_a_player1_id, team_a_player2_id, team_a_player3_id, team_a_player4_id, team_a_player5_id,
@@ -220,12 +220,12 @@ begin
          team_a_player1_data, team_a_player2_data, team_a_player3_data, team_a_player4_data, team_a_player5_data,
          team_b_player1_data, team_b_player2_data, team_b_player3_data, team_b_player4_data, team_b_player5_data)
         values
-        ('传奇组', '小组赛', now() - interval '3 days', '避风港', '13:9', 'Alpha', 'Bravo', v_ev,
+        ('传奇组', '小组赛', now() - interval '3 days', '隐世修所', '13:9', 'Alpha', 'Bravo', v_ev,
          v_alpha[1], v_alpha[2], v_alpha[3], v_alpha[4], v_alpha[5],
          v_bravo[1], v_bravo[2], v_bravo[3], v_bravo[4], v_bravo[5],
-         '一突','二突','先锋','控场','哨位','一突','二突','先锋','控场','哨位',
-         '268/19/14','241/16/18','232/15/12','219/12/20','205/10/16',
-         '244/17/13','228/15/15','210/12/11','198/10/14','186/8/12');
+         '捷风','遐思','猎枭','幽影','零','霓虹','雷兹','铁臂','暮蝶','奇乐',
+         '268/19/14/5/4','241/16/13/6/3','232/15/12/9/2','219/12/14/11/1','205/10/13/6/1',
+         '244/17/15/4/4','228/15/15/5/2','210/12/14/8/2','198/10/15/9/1','186/8/13/5/1');
     end if;
 
     if not exists (select 1 from public.s6_matches where "group" = '中坚组' and stage = '小组赛' and map = '源工重镇') then
@@ -241,9 +241,9 @@ begin
         ('中坚组', '小组赛', now() - interval '1 day', '源工重镇', '10:13', 'Echo', 'Alpha', v_ev,
          v_echo[1], v_echo[2], v_echo[3], v_echo[4], v_echo[5],
          v_alpha[1], v_alpha[2], v_alpha[3], v_alpha[4], v_alpha[5],
-         '一突','二突','先锋','控场','哨位','一突','二突','先锋','控场','哨位',
-         '231/16/11','214/13/15','198/11/12','186/9/14','175/8/10',
-         '252/18/13','238/15/16','224/13/11','210/11/15','196/9/12');
+         '雷兹','盖可','斯凯','炼狱','蝰蛇','幻棱','夜露','钛狐','炼狱','零',
+         '231/16/15/4/3','214/13/15/7/2','198/11/14/9/2','186/9/14/10/1','175/8/13/6/1',
+         '252/18/13/5/4','238/15/12/6/3','224/13/11/8/2','210/11/12/11/1','196/9/10/6/2');
     end if;
 
     if not exists (select 1 from public.s6_matches where "group" = '挑战组' and stage = '小组赛' and map = '霓虹町') then
@@ -259,9 +259,9 @@ begin
         ('挑战组', '小组赛', now() - interval '4 days', '霓虹町', '13:7', 'Delta', 'Bravo', v_ev,
          v_delta[1], v_delta[2], v_delta[3], v_delta[4], v_delta[5],
          v_bravo[1], v_bravo[2], v_bravo[3], v_bravo[4], v_bravo[5],
-         '一突','二突','先锋','控场','哨位','一突','二突','先锋','控场','哨位',
-         '245/17/12','226/14/14','208/12/10','192/10/13','178/9/11',
-         '219/14/12','201/12/13','187/10/10','170/8/12','158/7/9');
+         '雷兹','夜露','斯凯','幽影','维斯','捷风','遐思','黑梦','暮蝶','零',
+         '245/17/11/5/4','226/14/12/4/3','208/12/10/9/2','192/10/11/10/1','178/9/10/5/1',
+         '219/14/13/4/3','201/12/13/5/2','187/10/12/7/2','170/8/12/8/1','158/7/12/4/1');
     end if;
 end $$;
 
@@ -424,12 +424,12 @@ where e.code = 'EVT-S6-02' and u.username = 'henry'
 insert into public.reg_profiles (user_id, game_id, real_name, staff_no, positions, cur_rank, cur_acs, cur_kda, cur_kast, cur_adr, playtime, shots_verified)
 select u.id, v.game_id, v.real_name, v.staff_no, v.positions, v.cur_rank, v.cur_acs, v.cur_kda, v.cur_kast, v.cur_adr, v.playtime, v.verified
 from (values
-  ('alice', 'HW-1001', '李知恩', 'S2019', '一突,二突', '超凡入圣', '268', '1.42', '78%', '158', '2100 小时', true),
-  ('bob',   'HW-1002', '王振',   'S2020', '控场',     '不朽三',   '241', '1.21', '74%', '149', '1600 小时', true),
-  ('carol', 'HW-1003', '陈曦',   'S2021', '哨位',     '钻石一',   '232', '1.10', '71%', '141', '900 小时',  false),
-  ('dave',  'HW-1004', '刘畅',   'S2022', '先锋',     '超凡入圣', '252', '1.35', '77%', '154', '2300 小时', true),
-  ('erina', 'HW-1005', '林绘里', 'S2023', '二突',     '铂金二',   '205', '0.98', '66%', '132', '400 小时',  false),
-  ('frank', 'HW-1006', '周明',   'S2024', '一突',     '神话',     '281', '1.51', '81%', '166', '3100 小时', true)
+  ('alice', 'HW-1001', '李知恩', 'S2019', '一突,二突', '超凡 2',   '268', '1.42', '78%', '158', '2100 小时', true),
+  ('bob',   'HW-1002', '王振',   'S2020', '控场',     '神话 3',   '241', '1.21', '74%', '149', '1600 小时', true),
+  ('carol', 'HW-1003', '陈曦',   'S2021', '哨卫',     '钻石 1',   '232', '1.10', '71%', '141', '900 小时',  false),
+  ('dave',  'HW-1004', '刘畅',   'S2022', '先锋',     '超凡 1',   '252', '1.35', '77%', '154', '2300 小时', true),
+  ('erina', 'HW-1005', '林绘里', 'S2023', '二突',     '铂金 2',   '205', '0.98', '66%', '132', '400 小时',  false),
+  ('frank', 'HW-1006', '周明',   'S2024', '一突',     '赋能战魂', '281', '1.51', '81%', '166', '3100 小时', true)
 ) as v(username, game_id, real_name, staff_no, positions, cur_rank, cur_acs, cur_kda, cur_kast, cur_adr, playtime, verified)
 join public.site_users u on u.username = v.username
 on conflict (user_id) do update set
@@ -519,8 +519,8 @@ do $$ begin
   insert into public.s6_match_schedule
     ("group", match_id, team_a, team_b, score_a, score_b, match_date, link, commentators)
   values
-    ('传奇组','RR-T1','苍穹队','烈焰队', 13, 5,  now()+interval '2 days','https://example.com/room/1','测试解说·甲'),
-    ('传奇组','RR-T2','苍穹队','雷霆队', 11, 13, now()+interval '3 days','https://example.com/room/2',''),
+    ('传奇组','RR-T1','苍穹队','烈焰队', 2, 0,  now()+interval '2 days','https://example.com/room/1','测试解说·甲'),
+    ('传奇组','RR-T2','苍穹队','雷霆队', 1, 2,  now()+interval '3 days','https://example.com/room/2',''),
     ('传奇组','RR-T3','烈焰队','雷霆队', null, null, now()+interval '4 days','',''),
     ('传奇组','RR-T4','烈焰队','苍穹队', null, null, now()+interval '5 days','','')
   on conflict ("group", match_id) do nothing;
@@ -539,7 +539,7 @@ do $$ begin
     (select id from public.s6_player_ids where name='测试·烈焰1号'),
     (select id from public.s6_player_ids where name='测试·烈焰2号'),
     '霓虹','夜露','捷风','零',
-    '24/18/12/3/1','19/15/14/5/0','21/16/13/2/0','14/17/15/4/0'
+    '248/18/12/3/4','196/15/14/5/2','214/16/13/2/3','152/11/15/4/1'
   where not exists (select 1 from public.s6_matches m
                     where m."group"='传奇组' and m.stage='小组赛'
                       and m.team_a='苍穹队' and m.team_b='烈焰队' and m.map='源工重镇');

@@ -60,6 +60,7 @@
   ];
 
   var FOOTER_LINKS = [
+    { href: 'veto.html', label: '地图 BP 工具' },
     { href: 'game.html', label: '剧情模式' }
   ];
 
@@ -67,6 +68,7 @@
     { page: 'events',   href: 'events.html?open={id}', label: '概况' },
     { page: 'register', href: 'register.html?event={id}', label: '报名' },
     { page: 'schedule', href: 'schedule.html?event={id}', label: '赛程' },
+    { page: 'veto',     href: 'veto.html?event={id}',     label: '地图 BP' },
     { page: 'matches',  href: 'matches.html?event={id}',  label: '比赛' },
     { page: 'summary',  href: 'summary.html?event={id}',  label: '数据' },
     { page: 'betting',  href: 'betting.html?event={id}',  label: '竞猜' },
@@ -189,10 +191,17 @@
       '  <button class="theme-toggle" id="nav-theme-btn" type="button" aria-label="切换浅色/深色模式" title="浅色 / 深色模式">' +
             SUN_SVG + MOON_SVG +
       '  </button>' +
+      '  <button type="button" class="nav-search-btn" id="nav-search-btn" aria-label="全站快速搜索 (Ctrl+K)" title="全站快速搜索 (Ctrl+K / ⌘K)">' +
+      '    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>' +
+      '    <span class="qs-txt">搜索</span><kbd>⌘K</kbd>' +
+      '  </button>' +
       '  <span id="nav-auth"></span>' +
       '</div>' +
       '<div class="bell-panel" id="nav-bell-panel" hidden></div>';
     document.body.appendChild(nav);
+
+    var searchBtn = document.getElementById('nav-search-btn');
+    if (searchBtn) searchBtn.addEventListener('click', openQuickSearch);
 
     var themeBtn = document.getElementById('nav-theme-btn');
     if (themeBtn) {
@@ -459,55 +468,80 @@
     }).catch(function () { return recalcBalanceClient(userId); });
   }
 
-  /** 旧版客户端重算：仅在 recalc_balance RPC 未部署时兜底 */
+  /** HALF-01：统一赛季 key 校验与动态表名拼接，支持 S7+ */
+  function validSeasonKey(k, fallback) {
+    var s = String(k || '').trim().toLowerCase();
+    if (/^s\d{1,3}$/.test(s)) return s;
+    return (fallback && /^s\d{1,3}$/i.test(fallback)) ? String(fallback).toLowerCase() : 's6';
+  }
+  function seasonTable(k, base) {
+    return validSeasonKey(k) + '_' + String(base || '');
+  }
+  function getSeasonKeys() {
+    return getSeasons().then(function (list) {
+      var seen = {}, out = [];
+      (list || []).slice().reverse().forEach(function (row) {
+        var sk = String((row && row.season_key) || '').trim().toLowerCase();
+        if (/^s\d{1,3}$/.test(sk) && !seen[sk]) { seen[sk] = 1; out.push(sk); }
+      });
+      ['s6', 's5'].forEach(function (sk) {
+        if (!seen[sk]) { seen[sk] = 1; out.push(sk); }
+      });
+      return out;
+    }, function () { return ['s6', 's5']; });
+  }
+
+  /** 旧版客户端重算：仅在 recalc_balance RPC 未部署时兜底（支持多赛季 S5/S6/S7+） */
   function recalcBalanceClient(userId) {
     var sb = supa();
     if (!sb || !userId) return Promise.resolve(null);
-    return Promise.all([
-      sb.from('site_users').select('id, balance, balance_synced_at').eq('id', userId).maybeSingle(),
-      sb.from('s6_bet_bets').select('*'),
-      sb.from('s6_match_schedule').select('id, team_a, team_b, score_a, score_b'),
-      sb.from('points_ledger').select('delta').eq('user_id', userId),
-      sb.from('goods_redemptions').select('cost').eq('user_id', userId)
-    ]).then(function (rs) {
-      if (!rs || rs.some(function (r) { return r && r.error; })) return null;
-      var me = rs[0] && rs[0].data;
-      if (!me) return null;
-      var bets = rs[1].data || [], sched = rs[2].data || [], led = rs[3].data || [];
-      var reds = (rs[4] && rs[4].data) || [];
-      var matchMap = {};
-      sched.forEach(function (m) { matchMap[m.id] = m; });
-      var pools = {};
-      bets.forEach(function (b) {
-        if (!pools[b.match_id]) pools[b.match_id] = { a: 0, b: 0 };
-        var m = matchMap[b.match_id];
-        if (!m) return;
-        if (b.predicted_winner === m.team_a) pools[b.match_id].a += b.amount;
-        else pools[b.match_id].b += b.amount;
+    return getSeasonKeys().then(function (keys) {
+      var calls = [
+        sb.from('site_users').select('id, balance, balance_synced_at').eq('id', userId).maybeSingle(),
+        sb.from('points_ledger').select('delta').eq('user_id', userId)
+      ];
+      keys.forEach(function (sk) {
+        calls.push(sb.from(sk + '_bet_bets').select('*').then(function (x) { return x; }, function () { return { data: [] }; }));
+        calls.push(sb.from(sk + '_match_schedule').select('id, team_a, team_b, score_a, score_b').then(function (x) { return x; }, function () { return { data: [] }; }));
       });
-      var staked = 0, winnings = 0;
-      bets.filter(function (b) { return b.user_id === userId; }).forEach(function (b) {
-        staked += b.amount;
-        var m = matchMap[b.match_id];
-        if (m && m.score_a != null && m.score_b != null && m.score_a !== m.score_b) {
-          var winner = m.score_a > m.score_b ? m.team_a : m.team_b;
-          if (b.predicted_winner === winner) {
-            var pool = pools[b.match_id];
-            var winnerPool = winner === m.team_a ? 100 + pool.a : 100 + pool.b;
-            var loserPool = winner === m.team_a ? 100 + pool.b : 100 + pool.a;
-            winnings += b.amount + Math.ceil((b.amount / winnerPool) * loserPool);
-          }
+      return Promise.all(calls).then(function (rs) {
+        if (!rs || (rs[0] && rs[0].error) || (rs[1] && rs[1].error)) return null;
+        var me = rs[0] && rs[0].data;
+        if (!me) return null;
+        var led = (rs[1] && rs[1].data) || [];
+        var staked = 0, winnings = 0;
+        for (var i = 0; i < keys.length; i++) {
+          var rb = rs[2 + i * 2], rm = rs[3 + i * 2];
+          if ((rb && rb.error) || (rm && rm.error)) continue;
+          var bets = (rb && rb.data) || [], sched = (rm && rm.data) || [];
+          var matchMap = {};
+          sched.forEach(function (m) { matchMap[m.id] = m; });
+          var pools = {};
+          bets.forEach(function (b) {
+            if (!pools[b.match_id]) pools[b.match_id] = { a: 0, b: 0 };
+            var m = matchMap[b.match_id];
+            if (!m) return;
+            if (b.predicted_winner === m.team_a) pools[b.match_id].a += b.amount;
+            else pools[b.match_id].b += b.amount;
+          });
+          bets.filter(function (b) { return b.user_id === userId; }).forEach(function (b) {
+            staked += b.amount;
+            var m = matchMap[b.match_id];
+            if (m && m.score_a != null && m.score_b != null && m.score_a !== m.score_b) {
+              var winner = m.score_a > m.score_b ? m.team_a : m.team_b;
+              if (b.predicted_winner === winner) {
+                var pool = pools[b.match_id];
+                var winnerPool = winner === m.team_a ? 100 + pool.a : 100 + pool.b;
+                var loserPool = winner === m.team_a ? 100 + pool.b : 100 + pool.a;
+                winnings += b.amount + Math.ceil((b.amount / winnerPool) * loserPool);
+              }
+            }
+          });
         }
+        var ledgerNet = led.reduce(function (s, r) { return s + (r.delta || 0); }, 0);
+        /* 唯一权威公式：100 − 投注 + 赢利 + 积分流水净额（商城兑换 -cost 与退款 +cost 均已入 points_ledger） */
+        return Math.round(100 - staked + winnings + ledgerNet);
       });
-      var ledgerNet = led.reduce(function (s, r) { return s + (r.delta || 0); }, 0);
-      var redeemCost = reds.reduce(function (s, r) { return s + (r.cost || 0); }, 0);
-      /* 权威公式：100 − 投注 + 赢利 + 积分流水 − 商城兑换（redeem_goods 事实）；低保已下线 */
-      var bal = Math.round(100 - staked + winnings + ledgerNet - redeemCost);
-      return sb.from('site_users')
-        .update({ balance: bal, balance_synced_at: new Date().toISOString() })
-        .eq('id', userId)
-        .then(function () { return bal; })
-        .catch(function () { return null; });
     }).catch(function () { return null; });
   }
 
@@ -553,11 +587,22 @@
     return true;
   }
 
-  /** 赛果写入后：重算所有有投注记录的用户余额（池与派彩都会变） */
-  function recalcAfterScoreChange() {
+  /** 赛果写入后：重算有投注记录的用户余额（支持指定赛季或遍历全部赛季 S5/S6/S7+） */
+  function recalcAfterScoreChange(seasonKeyOpt) {
     var sb = supa();
     if (!sb) return Promise.resolve(0);
-    return sb.from('s6_bet_bets').select('user_id')
+    var pKeys = seasonKeyOpt ? Promise.resolve([validSeasonKey(seasonKeyOpt)]) : getSeasonKeys();
+    return pKeys.then(function (keys) {
+      return Promise.all(keys.map(function (sk) {
+        return sb.from(sk + '_bet_bets').select('user_id').then(function (r) {
+          return (r && !r.error && r.data) || [];
+        }, function () { return []; });
+      }));
+    }).then(function (lists) {
+      var rows = [];
+      lists.forEach(function (arr) { rows = rows.concat(arr); });
+      return { error: null, data: rows };
+    })
       .then(function (res) {
         var rows = (res && !res.error && res.data) || [];
         var ids = {};
@@ -571,19 +616,28 @@
       }).catch(function () { return 0; });
   }
 
-  /** CSV 导出（BOM + RFC4180 转义），toast 提示 */
+  /** CSV 单元格转义（RFC4180 + 防 Excel/WPS 公式注入） */
+  function csvCell(v, alwaysQuote) {
+    var s = v == null ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    if (alwaysQuote || /[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  /** CSV 导出（UTF-8 BOM + CRLF + RFC4180 转义 + 防公式注入），toast 提示 */
   function exportCsv(filename, header, rows) {
     try {
-      var q = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
+      var q = function (v) { return csvCell(v, true); };
       var lines = [(header || []).map(q).join(',')];
       (rows || []).forEach(function (r) { lines.push((r || []).map(q).join(',')); });
-      var blob = new Blob(['\\ufeff' + lines.join('\\r\\n')], { type: 'text/csv;charset=utf-8' });
+      var blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
       var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
+      a.href = url;
       a.download = filename;
       document.body.appendChild(a);
       a.click();
-      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); if (a.parentNode) a.parentNode.removeChild(a); }, 100);
       toast('已导出 ' + filename);
     } catch (e) {
       toast('导出失败', 'err');
@@ -776,14 +830,24 @@
   }
 
   /* ---------------- Permissions ---------------- */
-  var ADMIN_KEY = 'hw_admin_until';
+  /* SEC-03：临时管理员有效期以服务端 site_users.temp_admin_until 为准，
+     不再信任可被控制台任意篡改的 localStorage.hw_admin_until。 */
+  var tempAdminUntilMs = 0;
 
   function adminRemainingMs() {
-    try { return Math.max(0, +(localStorage.getItem(ADMIN_KEY) || 0) - Date.now()); }
-    catch (e) { return 0; }
+    var u = typeof HWAuth !== 'undefined' && HWAuth.getSession ? HWAuth.getSession() : null;
+    var serverMs = (u && u.temp_admin_until) ? new Date(u.temp_admin_until).getTime() : 0;
+    if (!isFinite(serverMs)) serverMs = 0;
+    var best = Math.max(serverMs, tempAdminUntilMs || 0);
+    return Math.max(0, best - Date.now());
   }
-  function markAdmin(minutes) {
-    try { localStorage.setItem(ADMIN_KEY, String(Date.now() + (minutes || 15) * 60000)); } catch (e) {}
+  function markAdmin(minutes, serverUntilIso) {
+    var ms = serverUntilIso ? new Date(serverUntilIso).getTime() : (Date.now() + (minutes || 15) * 60000);
+    if (!isFinite(ms)) ms = Date.now() + (minutes || 15) * 60000;
+    tempAdminUntilMs = ms;
+    var u = typeof HWAuth !== 'undefined' && HWAuth.getSession ? HWAuth.getSession() : null;
+    if (u) u.temp_admin_until = new Date(ms).toISOString();
+    try { localStorage.removeItem('hw_admin_until'); } catch (e) {}
   }
   /* P13b：角色秩 guest0 member1 organizer2 admin3 superadmin4 */
   var ROLE_RANK = { guest: 0, member: 1, organizer: 2, admin: 3, superadmin: 4 };
@@ -863,7 +927,7 @@
    */
   function access(seasonKey, ev) {
     seasonKey = (seasonKey || 's6').toLowerCase();
-    if (seasonKey !== 's5' && seasonKey !== 's6') seasonKey = 's6';
+    seasonKey = validSeasonKey(seasonKey);
     var u = typeof HWAuth !== 'undefined' ? HWAuth.getSession() : null;
     var admin = isAdminNow();
     var evId = ev && ev.id ? String(ev.id) : '';
@@ -877,31 +941,35 @@
     var sb = supa();
     if (!sb) { accessCache[cacheKey] = base; return Promise.resolve(base); }
 
-    /* 赛季队长：按 game_id / 昵称 / 用户名 匹配 {season}_player_stats（role='队长'） */
+    /* SEC-06：赛季队长严格按不可伪造的 user_id 或已绑定的唯一 game_id 匹配，
+       禁止通过自助修改可重复的 nickname 冒充队长权限。 */
+    var myGidNorm = u.game_id ? String(u.game_id).trim().toLowerCase() : '';
     function checkTable(table) {
-      return sb.from(table).select('player_name, game_id, team, role')
+      return sb.from(table).select('*')
         .eq('role', '队长')
         .then(function (res) {
           if (res.error || !res.data) return null;
           return res.data.filter(function (p) {
-            return (u.game_id && p.game_id && String(p.game_id) === String(u.game_id)) ||
-                   (u.nickname && p.player_name === u.nickname) ||
-                   (u.username && p.player_name === u.username);
+            if (!p) return false;
+            if (u.id != null && p.user_id != null && String(p.user_id) === String(u.id)) return true;
+            if (myGidNorm && p.game_id && String(p.game_id).trim().toLowerCase() === myGidNorm) return true;
+            return false;
           });
         }).catch(function () { return null; });
     }
 
-    /* 活动队长：event_captains 行与本人匹配（仅限传入的该活动；管理员直通） */
+    /* 活动队长：event_captains 行与本人严格按 user_id / game_id 匹配（管理员直通） */
     function attachEventCaptain(result) {
       if (!evId) { accessCache[cacheKey] = result; return Promise.resolve(result); }
       if (admin) { result.isEventCaptain = true; accessCache[cacheKey] = result; return Promise.resolve(result); }
-      return sb.from('event_captains').select('player_name, game_id').eq('event_id', ev.id)
+      return sb.from('event_captains').select('*').eq('event_id', ev.id)
         .then(function (res) {
           var rows = (res && res.data) || [];
           result.isEventCaptain = rows.some(function (c) {
-            return (u.game_id && c.game_id && String(c.game_id) === String(u.game_id)) ||
-                   (u.nickname && c.player_name === u.nickname) ||
-                   (u.username && c.player_name === u.username);
+            if (!c) return false;
+            if (u.id != null && c.user_id != null && String(c.user_id) === String(u.id)) return true;
+            if (myGidNorm && c.game_id && String(c.game_id).trim().toLowerCase() === myGidNorm) return true;
+            return false;
           });
           accessCache[cacheKey] = result;
           return result;
@@ -911,9 +979,18 @@
 
     return checkTable(seasonKey + '_player_stats').then(function (hits) {
       if (hits && hits.length) return hits;
-      // 兼容：另一赛季兼任队长不锁死
-      var other = seasonKey === 's6' ? 's5_player_stats' : 's6_player_stats';
-      return checkTable(other);
+      // 兼容：跨赛季兼任队长不锁死（动态查全部赛季）
+      return getSeasonKeys().then(function (keys) {
+        var others = keys.filter(function (k) { return k !== seasonKey; });
+        var run = Promise.resolve(null);
+        others.forEach(function (okKey) {
+          run = run.then(function (found) {
+            if (found && found.length) return found;
+            return checkTable(okKey + '_player_stats');
+          });
+        });
+        return run;
+      });
     }).then(function (hits) {
       var result = {
         isAdmin: admin,
@@ -1520,10 +1597,11 @@
         return r && String(r[key] || '').toLowerCase() === lower && String(r.id) !== String(user.id);
       });
     };
+    var likePat = String(newId).replace(/[\\%_]/g, function (c) { return '\\' + c; });
     var checks = [
-      sb.from('site_users').select('id, game_id').eq('game_id', newId).limit(5)
+      sb.from('site_users').select('id, game_id').ilike('game_id', likePat).limit(5)
         .then(function (r) { return occupied(r.data, 'game_id'); }).catch(function () { return false; }),
-      sb.from('player_id_aliases').select('game_id').eq('game_id', newId).limit(1)
+      sb.from('player_id_aliases').select('game_id').ilike('game_id', likePat).limit(1)
         .then(function (r) { return !!(r.data && r.data.length); }).catch(function () { return false; })
     ];
     return Promise.all(checks).then(function (flags) {
@@ -1531,26 +1609,65 @@
       /* flags[1] 别名占用：可能正是本人历史 ID，允许继续（管理员合并场景走后台） */
       return HWAuth.updateProfile({ game_id: newId });
     }).then(function () {
-      var writes = [
+      /* HALF-02：先拿到 player_identities.player_key 再写 player_id_aliases（NOT NULL），
+         并同步活跃赛季 *_player_stats.game_id 与 event_captains.game_id，防止队长权限丢失。 */
+      var aliasFlow = sb.from('player_identities').upsert({
+        user_id: user.id, real_name: user.nickname || user.username || '', current_game_id: newId
+      }, { onConflict: 'user_id' }).select('player_key').single()
+        .then(function (r) {
+          var pk = r && !r.error && r.data && r.data.player_key;
+          if (!pk) return;
+          var ops = [
+            sb.from('player_id_aliases').update({ is_current: false }).eq('player_key', pk)
+              .then(function () {
+                return sb.from('player_id_aliases').insert([{ game_id: newId, player_key: pk, is_current: true }])
+                  .then(function (ir) {
+                    if (ir && ir.error) {
+                      return sb.from('player_id_aliases').update({ is_current: true, player_key: pk }).ilike('game_id', likePat);
+                    }
+                  });
+              }).catch(function () {})
+          ];
+          if (oldId && oldId.toLowerCase() !== lower) {
+            var oldPat = String(oldId).replace(/[\\%_]/g, function (c) { return '\\' + c; });
+            ops.push(
+              sb.from('player_id_aliases').insert([{ game_id: oldId, player_key: pk, is_current: false }])
+                .then(function (ir) {
+                  if (ir && ir.error) {
+                    return sb.from('player_id_aliases').update({ is_current: false }).ilike('game_id', oldPat).eq('player_key', pk);
+                  }
+                }).catch(function () {})
+            );
+          }
+          return Promise.all(ops);
+        }, function () {});
+
+      var syncStatsFlow = getSeasons().then(function (list) {
+        var activeKeys = (list || []).filter(function (s) { return s && s.status !== 'archived'; })
+          .map(function (s) { return validSeasonKey(s.season_key); });
+        if (!activeKeys.length) activeKeys = ['s6'];
+        var tasks = [];
+        activeKeys.forEach(function (sk) {
+          var tbl = sk + '_player_stats';
+          tasks.push(sb.from(tbl).update({ game_id: newId }).eq('user_id', user.id).then(function () {}, function () {}));
+          if (oldId) {
+            tasks.push(sb.from(tbl).update({ game_id: newId }).eq('game_id', oldId).then(function () {}, function () {}));
+          }
+        });
+        tasks.push(sb.from('event_captains').update({ game_id: newId }).eq('user_id', user.id).then(function () {}, function () {}));
+        if (oldId) {
+          tasks.push(sb.from('event_captains').update({ game_id: newId }).eq('game_id', oldId).then(function () {}, function () {}));
+        }
+        return Promise.all(tasks);
+      }, function () {});
+
+      return Promise.all([
         sb.from('reg_profiles').update({ game_id: newId }).eq('user_id', user.id)
           .then(function () {}, function () {}),
-        /* 身份与别名：migration_v3 未执行时静默降级 */
-        sb.from('player_identities').upsert({
-          user_id: user.id, real_name: user.nickname || user.username || '', current_game_id: newId
-        }, { onConflict: 'user_id' }).then(function () {}, function () {}),
-        sb.from('player_id_aliases').insert([{ game_id: newId, is_current: true }])
-          .then(function () {}, function () {}),
-        sb.from('audit_log').insert([{
-          actor_id: user.id, actor_role: (user.role || 'member'), action: 'gameid.change',
-          target_type: 'user', target_id: String(user.id),
-          detail: { old: oldId, next: newId }
-        }]).then(function () {}, function () {})
-      ];
-      if (oldId) {
-        writes.push(sb.from('player_id_aliases').insert([{ game_id: oldId, is_current: false }])
-          .then(function () {}, function () {}));
-      }
-      return Promise.all(writes).then(function () { return { ok: true }; });
+        aliasFlow,
+        syncStatsFlow,
+        writeAudit('gameid.change', 'user', user.id, { old: oldId, next: newId })
+      ]).then(function () { return { ok: true }; });
     });
   }
 
@@ -1563,7 +1680,8 @@
     var u = (typeof HWAuth !== 'undefined' && HWAuth.getSession) ? HWAuth.getSession() : null;
     if (!sb) return Promise.resolve({ ok: false, error: '数据连接不可用' });
     if (!u || !u.id) return Promise.resolve({ ok: false, error: '请先登录再兑换口令（口令需绑到账号以便追溯）' });
-    return sb.rpc('redeem_admin_code', { p_code: String(code || '').trim(), p_user_id: u.id })
+    var tok = (typeof HWAuth !== 'undefined' && HWAuth.getSessionToken) ? HWAuth.getSessionToken() : '';
+    return sb.rpc('redeem_admin_code', { p_code: String(code || '').trim(), p_user_id: u.id, p_session_token: tok })
       .then(function (r) {
         if (r.error) {
           if (/could not find the function|PGRST202|404/i.test(r.error.message || '')) {
@@ -1573,24 +1691,31 @@
         }
         var d = r.data || {};
         if (d.error) return { ok: false, error: d.error };
-        markAdmin(15);
-        return { ok: true };
+        markAdmin(15, d.temp_admin_until);
+        if (typeof HWAuth !== 'undefined' && HWAuth.refresh) HWAuth.refresh().catch(function () {});
+        return { ok: true, temp_admin_until: d.temp_admin_until };
       }, function (e) { return { ok: false, error: (e && e.message) || '兑换失败' }; });
   }
 
-  /** 统一审计写入（best effort，失败不挡业务） */
+  /** 统一审计写入（走 write_audit_log RPC，best effort，失败不挡业务） */
   function writeAudit(action, targetType, targetId, detail) {
     var sb = supa();
-    if (!sb) return Promise.resolve();
+    if (!sb || typeof sb.rpc !== 'function') return Promise.resolve();
     var u = (typeof HWAuth !== 'undefined' && HWAuth.getSession) ? HWAuth.getSession() : null;
-    return sb.from('audit_log').insert([{
-      actor_id: u ? u.id : null, actor_role: u ? (u.role || '') : '',
-      action: action, target_type: targetType || '', target_id: String(targetId == null ? '' : targetId),
-      detail: detail || {}
-    }]).then(function () {}, function () {});
+    var tok = (typeof HWAuth !== 'undefined' && HWAuth.getSessionToken) ? HWAuth.getSessionToken() : '';
+    return sb.rpc('write_audit_log', {
+      p_actor_id: u ? u.id : null,
+      p_action: action,
+      p_target_type: targetType || '',
+      p_target_id: String(targetId == null ? '' : targetId),
+      p_detail: detail || {},
+      p_session_token: tok
+    }).then(function () {}, function () {});
   }
 
   var ACTION_ZH = {
+    'account.register': '注册账号', 'account.ban': '封禁账号', 'account.unban': '解除封禁',
+    'account.password_change': '修改密码', 'account.self_promote': '口令升级管理员',
     'admin_code.generate': '生成临时口令', 'admin_code.redeem': '兑换临时口令', 'admin_code.revoke': '撤销临时口令',
     'event.delete': '删除活动', 'event.restore': '恢复活动', 'honor.award': '发放荣誉', 'honor.revoke': '撤销荣誉',
     'gameid.change': '修改游戏ID', 'player.resync': '重新同步选手页', 'role.change': '调整角色',
@@ -1598,6 +1723,10 @@
     'season.archive': '归档赛季', 'season.unarchive': '恢复赛季', 'season.current': '设为当前赛季',
     'bet.group_lock': '锁定竞猜组别', 'bet.group_unlock': '解锁竞猜组别',
     'registration.edit': '修改报名', 'team.rename': '队伍改名', 'team.transfer': '队长转让',
+    'roster_change.create': '发起人员异动', 'roster_change.party_ok': '异动单方确认',
+    'roster_change.ready_admin': '异动待终审', 'roster_change.approve': '异动终审通过',
+    'roster_change.reject': '异动驳回/拒绝', 'roster_change.cancel': '撤回异动申请',
+    'roster.admin_direct': '管理员直调花名册', 'season.transfer_lock': '锁定换队窗口', 'season.transfer_unlock': '开放换队窗口',
     'comment.hide': '隐藏评论', 'comment.restore': '恢复评论', 'import.create': 'CSV导入赛果', 'import.undo': '撤销CSV导入'
   };
 
@@ -1620,22 +1749,258 @@
   }
   function clearSeasonsCache() { _seasonsCache = null; }
 
+  /* ---------------- 无畏契约（国服）公共常量与解析 ---------------- */
+
+  var VALORANT_MAPS = [
+    '源工重镇', '隐世修所', '霓虹町', '亚海悬城', '幽邃地窟', '森寒冬港',
+    '微风岛屿', '莲华古城', '日落之城', '深海明珠', '裂变峡谷', '盐海矿镇', '天枢云阙'
+  ];
+
+  var VALORANT_AGENTS = [
+    '遐思', '幻棱', '钛狐', '维斯', '暮蝶', '零', '禁灭', '迷核', 'K/O', '壹决',
+    '不死鸟', '捷风', '蝰蛇', '雷兹', '炼狱', '猎枭', '奇乐', '芮娜', '铁臂',
+    '贤者', '幽影', '尚勃勒', '斯凯', '霓虹', '夜露', '海神', '星礈', '盖可',
+    '钢锁', '黑梦'
+  ];
+
+  /* FEAT-03：国服全部 30 位英雄官方定位（2026-12，含遐思/迷核/禁灭） */
+  var VALORANT_ROLES = ['决斗', '先锋', '控场', '哨卫'];
+  var VALORANT_AGENT_ROLES = {
+    /* 决斗 (9) */
+    '遐思': '决斗', '幻棱': '决斗', '壹决': '决斗', '不死鸟': '决斗', '捷风': '决斗',
+    '雷兹': '决斗', '芮娜': '决斗', '霓虹': '决斗', '夜露': '决斗',
+    /* 先锋 (7) */
+    '钛狐': '先锋', 'K/O': '先锋', '猎枭': '先锋', '铁臂': '先锋', '斯凯': '先锋',
+    '盖可': '先锋', '黑梦': '先锋',
+    /* 控场 (7) */
+    '迷核': '控场', '暮蝶': '控场', '蝰蛇': '控场', '炼狱': '控场', '幽影': '控场',
+    '海神': '控场', '星礈': '控场',
+    /* 哨卫 (7) */
+    '禁灭': '哨卫', '维斯': '哨卫', '零': '哨卫', '奇乐': '哨卫', '贤者': '哨卫',
+    '尚勃勒': '哨卫', '钢锁': '哨卫'
+  };
+  var VALORANT_ROLE_META = {
+    '决斗': { label: '决斗', hint: '突破/输出', color: 'var(--tone-coral)' },
+    '先锋': { label: '先锋', hint: '信息/开路', color: 'var(--info-blue)' },
+    '控场': { label: '控场', hint: '烟位/地形', color: 'var(--tone-gold)' },
+    '哨卫': { label: '哨卫', hint: '防守/信息', color: 'var(--success-green)' }
+  };
+
+  function getAgentRole(agent) {
+    if (!agent) return '';
+    var s = String(agent).trim();
+    if (VALORANT_AGENT_ROLES[s]) return VALORANT_AGENT_ROLES[s];
+    var low = s.toLowerCase();
+    for (var k in VALORANT_AGENT_ROLES) {
+      if (Object.prototype.hasOwnProperty.call(VALORANT_AGENT_ROLES, k) && k.toLowerCase() === low) {
+        return VALORANT_AGENT_ROLES[k];
+      }
+    }
+    return '';
+  }
+
+  /** 将报名位置/自由文本/英雄名归一化为标准四大定位数组（去重） */
+  function normalizePositions(input) {
+    var out = [];
+    function add(r) { if (r && out.indexOf(r) === -1) out.push(r); }
+    var rawList = Array.isArray(input) ? input : String(input || '').split(/[\/、,，;；|\s+]+/);
+    rawList.forEach(function (tok) {
+      var s = String(tok || '').trim();
+      if (!s) return;
+      var byAgent = getAgentRole(s);
+      if (byAgent) { add(byAgent); return; }
+      var low = s.toLowerCase();
+      if (/决斗|一突|二突|突破|duelist/.test(low)) add('决斗');
+      if (/先锋|信息|闪光|initiator/.test(low)) add('先锋');
+      if (/控场|烟位|烟|controller|smoke/.test(low)) add('控场');
+      if (/哨卫|哨位|守卫|sentinel/.test(low)) add('哨卫');
+      if (/补位|全能|自由人|flex/.test(low)) {
+        add('决斗'); add('先锋'); add('控场'); add('哨卫');
+      }
+    });
+    return out;
+  }
+
+  /** 评估单支队伍位置覆盖情况与缺口提示（供分队/阵容展示复用） */
+  function analyzeTeamRoles(members) {
+    var counts = { '决斗': 0, '先锋': 0, '控场': 0, '哨卫': 0 };
+    var primary = { '决斗': 0, '先锋': 0, '控场': 0, '哨卫': 0 };
+    var tagged = 0;
+    (members || []).forEach(function (m) {
+      var src = m && (m.positions || m.player_role || m.agents || m.ch || '');
+      var roles = normalizePositions(src);
+      if (roles.length) {
+        tagged++;
+        primary[roles[0]]++;
+        roles.forEach(function (r) { counts[r]++; });
+      }
+    });
+    var missing = VALORANT_ROLES.filter(function (r) { return counts[r] === 0; });
+    var warnings = [];
+    var n = (members || []).length;
+    if (tagged > 0 && n >= 2) {
+      if (counts['控场'] === 0) warnings.push('缺控场/烟位');
+      if (counts['先锋'] === 0 && n >= 3) warnings.push('缺先锋');
+      if (counts['哨卫'] === 0 && n >= 4) warnings.push('缺哨卫');
+      if (counts['决斗'] === 0 && n >= 3) warnings.push('缺决斗');
+      if (primary['决斗'] >= 3) warnings.push('主玩决斗偏多(' + primary['决斗'] + ')');
+    }
+    return {
+      counts: counts,
+      primary: primary,
+      tagged: tagged,
+      missing: missing,
+      warnings: warnings,
+      ok: tagged > 0 && n >= 4 && missing.length === 0 && primary['决斗'] < 3
+    };
+  }
+
+  var VALORANT_RANK_TIERS = [
+    { tier: 9, name: '赋能战魂', hasSub: false, aliases: ['赋能战魂', '赋能', '无畏战魂', '辐能战魂', '辐能', 'radiant'] },
+    { tier: 8, name: '神话',     hasSub: true,  aliases: ['神话', '不朽', 'immortal', 'imm'] },
+    { tier: 7, name: '超凡',     hasSub: true,  aliases: ['超凡入圣', '超凡', 'ascendant', 'asc'] },
+    { tier: 6, name: '钻石',     hasSub: true,  aliases: ['钻石', 'diamond', 'dia'] },
+    { tier: 5, name: '铂金',     hasSub: true,  aliases: ['铂金', '白金', 'platinum', 'plat'] },
+    { tier: 4, name: '黄金',     hasSub: true,  aliases: ['黄金', 'gold'] },
+    { tier: 3, name: '白银',     hasSub: true,  aliases: ['白银', 'silver'] },
+    { tier: 2, name: '青铜',     hasSub: true,  aliases: ['青铜', '黄铜', 'bronze'] },
+    { tier: 1, name: '黑铁',     hasSub: true,  aliases: ['黑铁', 'iron'] }
+  ];
+
+  var VALORANT_RANKS = (function () {
+    var list = ['赋能战魂'];
+    ['神话', '超凡', '钻石', '铂金', '黄金', '白银', '青铜', '黑铁'].forEach(function (n) {
+      list.push(n + ' 3', n + ' 2', n + ' 1');
+    });
+    list.push('未定级');
+    return list;
+  })();
+
+  function _parseSubTier(tail) {
+    if (!tail) return { sub: null, rest: '' };
+    var t = String(tail).trim();
+    var m = /^([123])(?:\b|[^\d]|$)/.exec(t);
+    if (m) return { sub: parseInt(m[1], 10), rest: t.slice(1).trim() };
+    var map = { '一': 1, '二': 2, '三': 3, 'Ⅰ': 1, 'Ⅱ': 2, 'Ⅲ': 3 };
+    if (map[t.charAt(0)]) return { sub: map[t.charAt(0)], rest: t.slice(1).trim() };
+    var mr = /^(III|II|I)(?:\b|[^A-Za-z]|$)/i.exec(t);
+    if (mr) return { sub: mr[1].length, rest: t.slice(mr[1].length).trim() };
+    return { sub: null, rest: t };
+  }
+
+  /** 解析段位文本为结构化对象：{ tier, name, sub, rr, rest }；未定级或无法识别返回 null */
+  function parseRank(str) {
+    if (!str) return null;
+    var raw = String(str).trim();
+    if (!raw || /^(unranked|未定级|无段位|无)$/i.test(raw)) return null;
+    var low = raw.toLowerCase();
+    for (var i = 0; i < VALORANT_RANK_TIERS.length; i++) {
+      var def = VALORANT_RANK_TIERS[i];
+      for (var j = 0; j < def.aliases.length; j++) {
+        var al = def.aliases[j];
+        var isAscii = /^[a-z]+$/.test(al);
+        var idx = -1;
+        if (isAscii) {
+          var re = new RegExp('(?:^|[^a-z])(' + al + ')(?:$|[^a-z])', 'i');
+          var rm = re.exec(low);
+          if (rm) {
+            var afterStart = rm.index + rm[0].toLowerCase().indexOf(al) + al.length;
+            var tailA = raw.slice(afterStart).trim();
+            var spA = def.hasSub ? _parseSubTier(tailA) : { sub: null, rest: tailA };
+            var rrA = /(\d+)\s*(?:rr|分|胜点)?/i.exec(spA.rest);
+            return { tier: def.tier, name: def.name, sub: spA.sub, rr: rrA ? parseInt(rrA[1], 10) : null, rest: spA.rest };
+          }
+        } else {
+          idx = raw.indexOf(al);
+          if (idx !== -1) {
+            var tail = raw.slice(idx + al.length).trim();
+            var sp = def.hasSub ? _parseSubTier(tail) : { sub: null, rest: tail };
+            var rrM = /(\d+)\s*(?:rr|分|胜点)?/i.exec(sp.rest);
+            return { tier: def.tier, name: def.name, sub: sp.sub, rr: rrM ? parseInt(rrM[1], 10) : null, rest: sp.rest };
+          }
+        }
+      }
+    }
+    /* 单字简称兜底（如「钻2」「铁1」「铜3」「银2」「金1」） */
+    var shortMap = { '钻': [6, '钻石'], '金': [4, '黄金'], '银': [3, '白银'], '铜': [2, '青铜'], '铁': [1, '黑铁'] };
+    var ch = raw.charAt(0);
+    if (shortMap[ch]) {
+      var spS = _parseSubTier(raw.slice(1));
+      return { tier: shortMap[ch][0], name: shortMap[ch][1], sub: spS.sub, rr: null, rest: spS.rest };
+    }
+    return null;
+  }
+
+  /** 将历史/外服/英文/中文数字段位规范为国服官方描述（无法识别则原样返回） */
+  function normalizeRankCN(str) {
+    if (str == null) return '';
+    var raw = String(str).trim();
+    if (!raw) return '';
+    if (/^(unranked|未定级)$/i.test(raw)) return '未定级';
+    var p = parseRank(raw);
+    if (!p) return raw;
+    var out = p.name + (p.sub != null ? ' ' + p.sub : '');
+    if (p.rest) out += ' ' + p.rest;
+    return out;
+  }
+
+  /** 判断历史最高段位是否低于当前段位（任一缺子段位时不误报） */
+  function isRankInverted(curStr, histStr) {
+    var cur = parseRank(curStr);
+    var hist = parseRank(histStr);
+    if (!cur || !hist) return false;
+    if (hist.tier !== cur.tier) return hist.tier < cur.tier;
+    if (hist.sub != null && cur.sub != null && hist.sub !== cur.sub) return hist.sub < cur.sub;
+    if (hist.sub === cur.sub && hist.rr != null && cur.rr != null) return hist.rr < cur.rr;
+    return false;
+  }
+
+  /** 统一解析选手单图数据字符串：
+   *  兼容 4 段 'ACS/K/D/A'、5 段 'ACS/K/D/A/FB' 及扩展 6–9 段 'ACS/K/D/A/FB/FD/ADR/KAST/HS' */
+  function parsePlayerData(raw) {
+    if (raw == null || raw === '') return null;
+    var segs = String(raw).split('/');
+    if (segs.length < 4) return null;
+    var head = segs.slice(0, 4).map(function (s) { return s.trim() === '' ? NaN : Number(s); });
+    if (head.some(isNaN)) return null;
+    function optNum(idx) {
+      if (segs.length <= idx) return { has: false, val: 0 };
+      var t = segs[idx].trim().replace(/%$/, '');
+      if (t === '' || isNaN(Number(t))) return { has: false, val: 0 };
+      return { has: true, val: Number(t) };
+    }
+    var fb = optNum(4), fd = optNum(5), adr = optNum(6), kast = optNum(7), hs = optNum(8);
+    return {
+      acs: head[0], k: head[1], d: head[2], a: head[3],
+      fb: fb.val, hasFb: fb.has,
+      fd: fd.val, hasFd: fd.has,
+      adr: adr.has ? adr.val : null,
+      kast: kast.has ? kast.val : null,
+      hs: hs.has ? hs.val : null,
+      hasExt: fd.has || adr.has || kast.has || hs.has
+    };
+  }
+
+  /** 单图 MVP/SVP 综合评分（用于单场评选与赛季 MVP 榜） */
+  function computeMvpScore(st) {
+    if (!st) return 0;
+    return (st.acs || 0) + ((st.k || 0) - (st.d || 0)) * 4 + (st.a || 0) * 1.5 + (st.fb || 0) * 8 - (st.hasFd ? (st.fd || 0) * 4 : 0);
+  }
+
   /** 统一 CSV 下载：列定义一处维护（cols=[{key,label}]，rows 为对象数组） */
   function downloadCsv(filename, cols, rows) {
-    var lines = [cols.map(function (c) { return c.label; }).join(',')];
+    var lines = [(cols || []).map(function (c) { return csvCell(c.label, false); }).join(',')];
     (rows || []).forEach(function (r) {
-      lines.push(cols.map(function (c) {
-        var v = r[c.key] == null ? '' : String(r[c.key]);
-        return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
-      }).join(','));
+      lines.push((cols || []).map(function (c) { return csvCell(r[c.key], false); }).join(','));
     });
-    var blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    var blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = filename;
     document.body.appendChild(a);
     a.click();
-    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 100);
+    setTimeout(function () { URL.revokeObjectURL(url); if (a.parentNode) a.parentNode.removeChild(a); }, 100);
   }
 
   /**
@@ -1799,7 +2164,7 @@
       '      <label class="form-label" for="hw-pwd-old">原密码</label>' +
       '      <input class="input" id="hw-pwd-old" type="password" placeholder="原密码">' +
       '      <label class="form-label" for="hw-pwd-new">新密码</label>' +
-      '      <input class="input" id="hw-pwd-new" type="password" placeholder="至少 4 位">' +
+      '      <input class="input" id="hw-pwd-new" type="password" placeholder="至少 6 位">' +
       '      <div class="modal-actions">' +
       '        <button class="btn btn-ghost" type="button" id="hw-pwd-cancel">取消</button>' +
       '        <button class="btn btn-primary" type="submit">确认修改</button>' +
@@ -2075,8 +2440,132 @@
       });
     }
     document.addEventListener('hw:admin', function () { renderAuth(); });
+    /* 全站：⌘K / Ctrl+K 快速搜索选手、队伍、活动与页面 */
+    document.addEventListener('keydown', function (e) {
+      if ((e.metaKey || e.ctrlKey) && String(e.key || '').toLowerCase() === 'k') {
+        e.preventDefault();
+        openQuickSearch();
+      }
+    });
+    /* PWA 离线外壳注册（仅 https / localhost，测试环境静默跳过） */
+    try {
+      if (typeof navigator !== 'undefined' && navigator.serviceWorker &&
+          (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1') &&
+          !/example\.test$/i.test(location.hostname)) {
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('./sw.js').catch(function () {});
+        });
+      }
+    } catch (e) {}
     /* 全站：窗口聚焦 / 回前台时让数据库里的活动状态追上时间（10 分钟节流，失败静默） */
     autoSyncStatuses();
+  }
+
+  var _qsCache = null;
+  var _qsStatic = [
+    { kind: '页面', title: '主页', sub: '赛事总览', href: 'index.html' },
+    { kind: '页面', title: '活动中心', sub: '全部赛季与赛事活动', href: 'events.html' },
+    { kind: '页面', title: '在线地图 BP（Veto）', sub: 'BO1 / BO3 / BO5 禁选与选边', href: 'veto.html' },
+    { kind: '页面', title: '赛程与积分榜', sub: '小组赛 / 淘汰赛对阵', href: 'schedule.html' },
+    { kind: '页面', title: '比赛记录', sub: '单图战绩、半场比分与 MVP', href: 'matches.html' },
+    { kind: '页面', title: '数据中心 · 选手', sub: '历届选手档案与对比', href: 'players.html' },
+    { kind: '页面', title: '赛季数据汇总', sub: '榜单、对比与赛季荣誉', href: 'summary.html' },
+    { kind: '页面', title: '积分竞猜', sub: '胜负预测、趣味盘口与连胜榜', href: 'betting.html' },
+    { kind: '页面', title: '在线分队抽签', sub: '队长选人与位置平衡提示', href: 'draft.html' },
+    { kind: '页面', title: '赛果录入数据台', sub: '队长 / 管理员录入战绩', href: 'manage.html' },
+    { kind: '页面', title: '积分商店', sub: '兑换周边与虚拟权益', href: 'shop.html' },
+    { kind: '页面', title: '管理后台', sub: '审批、账号与赛季维护', href: 'admin.html' }
+  ];
+
+  function loadQuickSearchIndex_() {
+    if (_qsCache) return Promise.resolve(_qsCache);
+    var client = supa();
+    if (!client) return Promise.resolve(_qsStatic.slice());
+    return Promise.all([
+      client.from('events').select('id, title, code, season, status').order('id', { ascending: false }).limit(30).then(function (r) { return (r && r.data) || []; }, function () { return []; }),
+      client.from('s6_player_ids').select('name, team, "group"').limit(300).then(function (r) { return (r && r.data) || []; }, function () { return []; }),
+      client.from('reg_profiles').select('real_name, game_id').limit(300).then(function (r) { return (r && r.data) || []; }, function () { return []; })
+    ]).then(function (arr) {
+      var items = _qsStatic.slice();
+      var seenTeam = {}, seenPlayer = {};
+      arr[0].forEach(function (ev) {
+        items.push({ kind: '活动', title: ev.title || ev.code || ('活动 #' + ev.id), sub: (ev.season || '').toUpperCase(), href: 'events.html?open=' + ev.id });
+      });
+      arr[1].forEach(function (p) {
+        if (p.team && !seenTeam[p.team]) {
+          seenTeam[p.team] = 1;
+          items.push({ kind: '队伍', title: p.team, sub: (p.group ? p.group + ' · ' : '') + 'S6 战队', href: 'team.html?season=s6&name=' + encodeURIComponent(p.team) });
+        }
+        if (p.name && !seenPlayer[p.name.toLowerCase()]) {
+          seenPlayer[p.name.toLowerCase()] = 1;
+          items.push({ kind: '选手', title: p.name, sub: (p.team || '自由人') + (p.group ? ' · ' + p.group : ''), href: 'player.html?name=' + encodeURIComponent(p.name) });
+        }
+      });
+      arr[2].forEach(function (rp) {
+        var key = String(rp.game_id || rp.real_name || '').trim();
+        if (!key || seenPlayer[key.toLowerCase()]) return;
+        seenPlayer[key.toLowerCase()] = 1;
+        items.push({ kind: '选手', title: rp.game_id || rp.real_name, sub: rp.real_name && rp.game_id && rp.real_name !== rp.game_id ? rp.real_name : '注册选手', href: 'player.html?name=' + encodeURIComponent(key) });
+      });
+      _qsCache = items;
+      return items;
+    }, function () { return _qsStatic.slice(); });
+  }
+
+  function openQuickSearch() {
+    var existing = document.getElementById('hw-quick-search');
+    if (existing) { existing.remove(); return; }
+    var ov = document.createElement('div');
+    ov.id = 'hw-quick-search';
+    ov.className = 'modal-backdrop visible';
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.setAttribute('aria-label', '全站快速搜索');
+    ov.innerHTML =
+      '<div class="modal-panel" style="max-width:540px;padding:18px;">' +
+      '  <div style="display:flex;align-items:center;gap:8px;">' +
+      '    <input id="hw-qs-input" class="input" type="search" aria-label="搜索选手、队伍、活动或页面" placeholder="输入选手 ID、队名、活动名或页面…（↑↓ 选择，Enter 跳转，Esc 关闭）" style="flex:1;height:40px;font-size:14px;">' +
+      '    <button type="button" class="btn btn-ghost btn-sm" id="hw-qs-close" aria-label="关闭搜索">Esc</button>' +
+      '  </div>' +
+      '  <div class="hw-qs-list" id="hw-qs-list"></div>' +
+      '</div>';
+    document.body.appendChild(ov);
+    var inp = document.getElementById('hw-qs-input');
+    var listEl = document.getElementById('hw-qs-list');
+    var close = function () { if (ov.parentNode) ov.parentNode.removeChild(ov); };
+    document.getElementById('hw-qs-close').addEventListener('click', close);
+    ov.addEventListener('click', function (e) { if (e.target === ov) close(); });
+
+    var activeIdx = 0;
+    var curItems = _qsStatic.slice(0, 8);
+    var allItems = _qsStatic.slice();
+
+    function render(q) {
+      var kw = String(q || '').trim().toLowerCase();
+      curItems = kw
+        ? allItems.filter(function (x) {
+            return (x.title + ' ' + x.sub + ' ' + x.kind).toLowerCase().indexOf(kw) >= 0;
+          }).slice(0, 14)
+        : allItems.slice(0, 10);
+      if (activeIdx >= curItems.length) activeIdx = 0;
+      listEl.innerHTML = curItems.length
+        ? curItems.map(function (x, i) {
+            return '<a class="hw-qs-item' + (i === activeIdx ? ' active' : '') + '" href="' + esc(x.href) + '">' +
+              '<span><strong>' + esc(x.title) + '</strong> <span class="smoke" style="font-size:12px;margin-left:6px;">' + esc(x.sub || '') + '</span></span>' +
+              '<span class="hw-qs-kind">' + esc(x.kind) + '</span></a>';
+          }).join('')
+        : '<div class="smoke" style="text-align:center;padding:24px 0;font-size:13px;">未找到匹配「' + esc(q) + '」的结果</div>';
+    }
+    render('');
+    inp.focus();
+    loadQuickSearchIndex_().then(function (idx) { allItems = idx; render(inp.value); });
+    inp.addEventListener('input', function () { activeIdx = 0; render(inp.value); });
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); if (curItems.length) { activeIdx = (activeIdx + 1) % curItems.length; render(inp.value); } return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); if (curItems.length) { activeIdx = (activeIdx - 1 + curItems.length) % curItems.length; render(inp.value); } return; }
+      if (e.key === 'Enter' && curItems[activeIdx]) { e.preventDefault(); window.location.href = curItems[activeIdx].href; }
+    });
   }
 
   if (document.readyState === 'loading') {
@@ -2094,6 +2583,21 @@
     ACTION_ZH: ACTION_ZH,
     getSeasons: getSeasons,
     clearSeasonsCache: clearSeasonsCache,
+    VALORANT_MAPS: VALORANT_MAPS,
+    VALORANT_AGENTS: VALORANT_AGENTS,
+    VALORANT_ROLES: VALORANT_ROLES,
+    VALORANT_AGENT_ROLES: VALORANT_AGENT_ROLES,
+    VALORANT_ROLE_META: VALORANT_ROLE_META,
+    getAgentRole: getAgentRole,
+    normalizePositions: normalizePositions,
+    analyzeTeamRoles: analyzeTeamRoles,
+    VALORANT_RANKS: VALORANT_RANKS,
+    parseRank: parseRank,
+    normalizeRankCN: normalizeRankCN,
+    isRankInverted: isRankInverted,
+    parsePlayerData: parsePlayerData,
+    computeMvpScore: computeMvpScore,
+    escHtml: esc,
     downloadCsv: downloadCsv,
     stateHtml: stateHtml,
     fmtBJ: fmtBJ,
@@ -2117,6 +2621,7 @@
     viewSwap: viewSwap,
     setNum: setNum,
     confirmDialog: confirmDialog,
+    openQuickSearch: openQuickSearch,
     skeletonRows: skeletonRows,
     skeletonCards: skeletonCards,
     NAV: NAV,
@@ -2131,6 +2636,9 @@
     changeGameId: changeGameId,
     resolveEvent: resolveEvent,
     seasonKey: seasonKey,
+    validSeasonKey: validSeasonKey,
+    seasonTable: seasonTable,
+    getSeasonKeys: getSeasonKeys,
     eventBar: eventBar,
     toast: toast,
     ico: ico,
@@ -2139,6 +2647,7 @@
     atLeast: atLeast,
     isSuperAdminNow: isSuperAdminNow,
     recalcBalance: recalcBalance,
+    recalcBalanceClient: recalcBalanceClient,
     recalcAfterScoreChange: recalcAfterScoreChange,
     exportCsv: exportCsv,
     exportIcs: exportIcs,

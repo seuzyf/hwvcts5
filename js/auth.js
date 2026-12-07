@@ -21,14 +21,31 @@
      本模块不再自带 URL/KEY 副本。 */
   var SESSION_KEY = 'hw_session';
   var SESSION_META_KEY = 'hw_session_meta';   // {issued_at, last_seen}：7 天滑动 / 30 天强制重登
+  var SESSION_TOKEN_KEY = 'hw_session_token'; // 服务端随机签发的会话令牌（非密码哈希）
   var LEGACY_SESSION_KEY = 'betting-user';
   var PRIMARY_TABLE = 'site_users';
   var LEGACY_TABLE = 's6_bet_users';
+  /* site_users 非敏感列清单：anon 已收回 password 列 SELECT 权限，禁止 select('*') */
+  var PUBLIC_USER_COLS = 'id, username, nickname, game_id, bio, avatar, role, balance, balance_synced_at, must_reset, banned, banned_reason, banned_until, temp_admin_until, created_at, last_login_at';
 
   var client = null;
-  var session = null;        // 当前登录用户（账号表整行）
+  var session = null;        // 当前登录用户（不含 password）
+  var sessionToken = '';     // 当前服务端会话令牌
   var accountSource = null;  // 'site_users' | 's6_bet_users'
   var listeners = [];
+
+  function getSessionToken() {
+    if (sessionToken) return sessionToken;
+    try { sessionToken = localStorage.getItem(SESSION_TOKEN_KEY) || ''; } catch (e) { sessionToken = ''; }
+    return sessionToken;
+  }
+  function setSessionToken(tok) {
+    sessionToken = tok ? String(tok) : '';
+    try {
+      if (sessionToken) localStorage.setItem(SESSION_TOKEN_KEY, sessionToken);
+      else localStorage.removeItem(SESSION_TOKEN_KEY);
+    } catch (e) { /* ignore */ }
+  }
 
   /* ---------------- 基础工具 ---------------- */
 
@@ -46,25 +63,31 @@
   }
 
   /* ---------------- 登录限流与会话时效 ----------------
-   * login_attempts 表不存在（未执行 install.sql）时静默跳过，不阻断登录。 */
+   * login_attempts 已收回 anon 直连权限，一律经由 security definer RPC 访问；
+   * 若旧库尚未部署对应 RPC 则静默降级为 0，不阻断登录。 */
   function recentLoginFails(sb, username) {
     try {
-      var since = new Date(Date.now() - 10 * 60000).toISOString();
-      return sb.from('login_attempts').select('id', { count: 'exact', head: true })
-        .eq('scope', 'login').eq('username', username).eq('success', false)
-        .gte('attempted_at', since)
-        .then(function (r) { return r && typeof r.count === 'number' ? r.count : 0; }, function () { return 0; });
+      if (!sb || typeof sb.rpc !== 'function') return Promise.resolve(0);
+      return sb.rpc('check_login_lock', { p_username: username })
+        .then(function (r) {
+          if (!r || r.error || !r.data) return 0;
+          return typeof r.data.fails === 'number' ? r.data.fails : 0;
+        }, function () { return 0; });
     } catch (e) { return Promise.resolve(0); }
   }
-  function recordLoginAttempt(sb, username, userId, ok) {
+  function recordLoginAttempt(sb, username, userId, ok, proof) {
     try {
-      sb.from('login_attempts').insert([{ username: username, user_id: userId || null, scope: 'login', success: !!ok }])
-        .then(function () {}, function () {});
-      if (ok) {
-        sb.from('login_attempts').delete().eq('scope', 'login').eq('username', username).eq('success', false)
-          .then(function () {}, function () {});
-      }
-    } catch (e) { /* ignore */ }
+      if (!sb || typeof sb.rpc !== 'function') return Promise.resolve(0);
+      return sb.rpc('record_login_attempt', {
+        p_username: username,
+        p_user_id: userId || null,
+        p_success: !!ok,
+        p_proof: ok ? (proof || null) : null
+      }).then(function (r) {
+        if (!r || r.error || !r.data) return 0;
+        return typeof r.data.fails === 'number' ? r.data.fails : 0;
+      }, function () { return 0; });
+    } catch (e) { return Promise.resolve(0); }
   }
   function sessionMeta() {
     try { return JSON.parse(localStorage.getItem(SESSION_META_KEY) || 'null'); } catch (e) { return null; }
@@ -165,14 +188,53 @@
     return Promise.resolve(plain === stored);
   }
 
-  /** 登录成功后把旧哈希升级为 PBKDF2（失败静默，下次再试） */
-  function upgradeHashIfLegacy(table, row, plain) {
-    if (!row || !row.id || !needsRehash(row.password)) return;
+  /** 按服务端下发的公开挑战（仅 salt/iter/scheme，不含密文）在本地派生校验凭据 */
+  function deriveProof(username, plain) {
+    var sb = getClient();
+    return sb.rpc('get_login_challenge', { p_username: String(username || '').trim() }).then(function (r) {
+      if (r.error) {
+        if (/could not find the function|PGRST202/i.test(r.error.message || '')) {
+          throw new Error('数据库尚未部署安全登录接口（get_login_challenge），请先执行最新版 supabase/install.sql');
+        }
+        throw r.error;
+      }
+      var ch = r.data || {};
+      if (ch.locked) {
+        var eLock = new Error('密码错误次数过多，该账号已锁定 10 分钟，请稍后再试');
+        eLock.code = 'LOCKED';
+        throw eLock;
+      }
+      if (!ch.exists) return { challenge: ch, proof: '' };
+      if (ch.must_reset || ch.scheme === 'locked') {
+        var eReset = new Error('该账号的密码需要重置（历史升级导致），请点下方「忘记 / 重置密码」或联系管理员');
+        eReset.code = 'PASSWORD_RESET_REQUIRED';
+        throw eReset;
+      }
+      if (ch.scheme === 'pbkdf2') {
+        return pbkdf2Hex(plain || '', ch.salt, parseInt(ch.iter, 10)).then(function (hex) {
+          return { challenge: ch, proof: 'pbkdf2$' + ch.iter + '$' + ch.salt + '$' + hex };
+        });
+      }
+      if (ch.scheme === 'sha256') {
+        return sha256Hex(plain || '').then(function (hex) {
+          return { challenge: ch, proof: hex };
+        });
+      }
+      return { challenge: ch, proof: String(plain || '') };
+    });
+  }
+
+  /** 登录成功后把旧哈希升级为 PBKDF2（携带旧 proof 经受控 RPC 校验，失败静默） */
+  function upgradeHashIfLegacy(userId, plain, oldProof, tok) {
+    if (!userId || !oldProof) return;
     if (!(window.crypto && window.crypto.subtle)) return;
     hashPassword(plain).then(function (next) {
-      /* password 列已对 anon 收回直写权限（install.sql 5.7quater），
-         只能通过这个 RPC 写回；失败就保持旧哈希，下次登录再试。 */
-      return getClient().rpc('set_password_hash', { p_user_id: row.id, p_new_hash: next });
+      return getClient().rpc('set_password_hash', {
+        p_user_id: userId,
+        p_new_hash: next,
+        p_old_proof: oldProof,
+        p_session_token: tok || getSessionToken()
+      });
     }).then(function () { /* best effort */ }, function () { /* best effort */ });
   }
 
@@ -225,11 +287,22 @@
 
   var sessionExpiredFlag = false;
   function clearSession() {
+    var oldTok = getSessionToken();
     session = null;
+    setSessionToken('');
+    if (oldTok) {
+      try {
+        var sb = getClient();
+        if (sb && typeof sb.rpc === 'function') {
+          sb.rpc('revoke_user_session', { p_session_token: oldTok }).then(function () {}, function () {});
+        }
+      } catch (e) { /* ignore */ }
+    }
     try {
       localStorage.removeItem(SESSION_KEY);
       localStorage.removeItem(LEGACY_SESSION_KEY);
       localStorage.removeItem(SESSION_META_KEY);
+      localStorage.removeItem('hw_admin_until');
     } catch (e) { /* ignore */ }
     emit('logout', null);
   }
@@ -254,7 +327,8 @@
     if (!session || !session.id) return Promise.resolve(session);
     var sb = getClient();
     return detectAccountSource().then(function (table) {
-      return sb.from(table).select('*').eq('id', session.id).maybeSingle();
+      var cols = table === PRIMARY_TABLE ? PUBLIC_USER_COLS : 'id, username, balance';
+      return sb.from(table).select(cols).eq('id', session.id).maybeSingle();
     }).then(function (res) {
       if (res.error) throw res.error;
       if (!res.data) {
@@ -318,24 +392,47 @@
       return Promise.reject(new Error('请输入用户名和密码'));
     }
     var sb = getClient();
-    return recentLoginFails(sb, username).then(function (fails) {
-      if (fails >= 5) {
-        throw new Error('密码错误次数过多，该账号已锁定 10 分钟，请稍后再试');
+    return detectAccountSource().then(function (table) {
+      if (table === PRIMARY_TABLE) {
+        /* SEC-02：site_users.password 已对 anon 不可读，统一走挑战-响应 RPC 并在服务端签发 session_token */
+        return deriveProof(username, password).then(function (dp) {
+          if (!dp.challenge || !dp.challenge.exists) {
+            recordLoginAttempt(sb, username, null, false);
+            var errNF = new Error('用户名不存在，请先注册');
+            errNF.code = 'USER_NOT_FOUND';
+            throw errNF;
+          }
+          return sb.rpc('verify_user_login', { p_username: username, p_proof: dp.proof }).then(function (r) {
+            if (r.error) throw r.error;
+            var d = r.data || {};
+            if (!d.ok || d.error) {
+              var msg = d.error || '登录失败';
+              if (d.code === 'BAD_PASSWORD' && d.fails >= 5) {
+                msg = '密码错误次数过多，该账号已锁定 10 分钟，请稍后再试';
+              } else if (d.code === 'BAD_PASSWORD' && d.fails >= 3) {
+                msg = '密码错误（已连续失败 ' + d.fails + '/5 次）。如果确定没记错，可能是升级时密码失效了，试试「忘记 / 重置密码」。';
+              }
+              var e = new Error(msg);
+              e.code = d.code || 'LOGIN_FAILED';
+              throw e;
+            }
+            if (d.session_token) setSessionToken(d.session_token);
+            if (d.needs_rehash && d.user && d.user.id) {
+              upgradeHashIfLegacy(d.user.id, password, dp.proof, d.session_token);
+            }
+            saveSession(d.user, true);
+            return d.user;
+          });
+        });
       }
-      return detectAccountSource();
-    }).then(function (table) {
+      /* 兼容旧 s6_bet_users 表 */
       return sb.from(table).select('*').eq('username', username).maybeSingle().then(function (res) {
         if (res.error) throw res.error;
-
         if (!res.data) {
-          recordLoginAttempt(sb, username, null, false);
           var err = new Error('用户名不存在，请先注册');
           err.code = 'USER_NOT_FOUND';
           throw err;
         }
-
-        /* 账号处于"密文不可验证"状态：说清是什么问题，并给出唯一可行的一步，
-           而不是让人反复试密码（那样只会把人锁在门外） */
         if (isLockedRow(res.data)) {
           var lerr = new Error('该账号的密码需要重置（历史升级导致），请点下方「重置密码」或联系管理员');
           lerr.code = 'PASSWORD_RESET_REQUIRED';
@@ -343,31 +440,12 @@
         }
         return verifyPassword(password, res.data.password).then(function (ok) {
           if (!ok) {
-            recordLoginAttempt(sb, username, res.data.id, false);
-            /* 连续失败 3 次后，提示里直接给出"忘记密码"的去处 */
-            return recentLoginFails(sb, username).then(function (n) {
-              var e = new Error(n >= 2
-                ? '密码错误。如果确定没记错，可能是升级时密码失效了，试试「重置密码」。'
-                : '密码错误！');
-              e.code = 'BAD_PASSWORD';
-              throw e;
-            });
+            var be = new Error('密码错误！');
+            be.code = 'BAD_PASSWORD';
+            throw be;
           }
-          if (res.data.banned && (!res.data.banned_until || new Date(res.data.banned_until).getTime() > Date.now())) {
-            throw new Error('该账号已被停用' + (res.data.banned_reason ? '：' + res.data.banned_reason : '') + '，请联系管理员');
-          }
-          recordLoginAttempt(sb, username, res.data.id, true);
-          var patch = {};
-          if (table === PRIMARY_TABLE && 'last_login_at' in res.data) {
-            patch.last_login_at = new Date().toISOString();
-          }
-          var merged = Object.assign({}, res.data, patch);
-          if (Object.keys(patch).length) {
-            sb.from(table).update(patch).eq('id', res.data.id).then(function () { /* best effort */ }, function () {});
-          }
-          upgradeHashIfLegacy(table, res.data, password);
-          saveSession(merged, true);
-          return merged;
+          saveSession(res.data, true);
+          return res.data;
         });
       });
     });
@@ -383,35 +461,43 @@
     }
     var sb = getClient();
     return detectAccountSource().then(function (table) {
+      if (table === PRIMARY_TABLE) {
+        return hashPassword(password).then(function (hash) {
+          var realName = ((profile && (profile.realName || profile.nickname)) || username).trim();
+          var staffNo = (profile && profile.staff_no || '').trim();
+          return sb.rpc('register_user', {
+            p_username: username,
+            p_password_hash: hash,
+            p_nickname: realName,
+            p_game_id: (profile && profile.game_id) || '',
+            p_bio: (profile && profile.bio) || '',
+            p_staff_no: staffNo
+          });
+        }).then(function (r) {
+          if (r.error) {
+            if (/could not find the function|PGRST202/i.test(r.error.message || '')) {
+              throw new Error('数据库尚未部署注册接口（register_user），请先执行最新版 supabase/install.sql');
+            }
+            throw r.error;
+          }
+          var d = r.data || {};
+          if (d.error) throw new Error(d.error);
+          if (!d.user || !d.user.id) throw new Error('注册响应异常，请重试');
+          if (d.session_token) setSessionToken(d.session_token);
+          saveSession(d.user, true);
+          return d.user;
+        });
+      }
+      /* 兼容旧 s6_bet_users 表 */
       return sb.from(table).select('id').eq('username', username).maybeSingle().then(function (res) {
         if (res.error) throw res.error;
         if (res.data) throw new Error('该账户名已注册，请直接登录');
         return hashPassword(password).then(function (hash) {
-          var row = { username: username, password: hash };
-          if (table === PRIMARY_TABLE) {
-            row.balance = 100;
-            row.role = 'member';
-            row.nickname = (profile && (profile.realName || profile.nickname)) || username;
-            row.game_id = (profile && profile.game_id) || '';
-            row.bio = (profile && profile.bio) || '';
-          }
-          return sb.from(table).insert([row]).select().single();
+          return sb.from(table).insert([{ username: username, password: hash }]).select().single();
         }).then(function (ins) {
           if (ins.error) throw ins.error;
-          /* 工号/真名写入选手档案（reg_profiles 已有 staff_no 列，无需迁移） */
-          var staffNo = (profile && profile.staff_no || '').trim();
-          var realName = ((profile && (profile.realName || profile.nickname)) || username).trim();
-          var profileWrite = (table === PRIMARY_TABLE)
-            ? sb.from('reg_profiles').upsert({
-                user_id: ins.data.id,
-                real_name: realName,
-                staff_no: staffNo
-              }).then(function () { /* best-effort：档案表异常不阻断注册 */ }, function () {})
-            : Promise.resolve();
-          return profileWrite.then(function () {
-            saveSession(ins.data, true);
-            return ins.data;
-          });
+          saveSession(ins.data, true);
+          return ins.data;
         });
       });
     });
@@ -421,29 +507,26 @@
     clearSession();
   }
 
-  /** 二次确认：校验当前登录账号自己的密码（生成临时口令等敏感操作用） */
+  /** 二次确认：校验当前登录账号自己的密码（经服务端 RPC，不读取 password 列） */
   function verifyOwnPassword(pwd) {
-    if (!session || !session.id) return Promise.resolve(false);
+    if (!session || !session.id || !session.username) return Promise.resolve(false);
     var sb = getClient();
     return detectAccountSource().then(function (table) {
-      return sb.from(table).select('password').eq('id', session.id).maybeSingle();
-    }).then(function (res) {
-      if (res.error || !res.data) return false;
-      return verifyPassword(pwd || '', res.data.password);
+      if (table !== PRIMARY_TABLE) return false;
+      return deriveProof(session.username, pwd || '').then(function (dp) {
+        if (!dp.proof) return false;
+        return sb.rpc('verify_own_credential', { p_user_id: session.id, p_proof: dp.proof }).then(function (r) {
+          return !!(r && !r.error && r.data === true);
+        });
+      });
     }).catch(function () { return false; });
   }
 
-  /** 当前账号库中的密码哈希（供高危 RPC 证明"我持有该账号的凭据"）。
-   *  这不是明文，但足以在服务端识别调用者身份 —— 站点是自建登录，
-   *  auth.uid() 恒为空，没有别的办法让服务端确认"你是谁"。
-   *  失败返回空字符串（调用方据此给出"请重新登录"提示）。 */
-  function ownCredentialHash() {
-    if (!session || !session.id) return Promise.resolve('');
-    return detectAccountSource().then(function (table) {
-      return getClient().from(table).select('password').eq('id', session.id).maybeSingle();
-    }).then(function (res) {
-      if (res.error || !res.data) return '';
-      return String(res.data.password || '');
+  /** 根据用户刚输入的明文密码派生本账号凭据哈希（不再从 site_users 读 password 列） */
+  function ownCredentialHash(plainPwd) {
+    if (!session || !session.username || !plainPwd) return Promise.resolve('');
+    return deriveProof(session.username, plainPwd).then(function (dp) {
+      return String((dp && dp.proof) || '');
     }).catch(function () { return ''; });
   }
 
@@ -460,9 +543,12 @@
         /* role 不允许自助修改：角色变更必须走 promoteRole() 的服务端校验 */
         if (k in patch) allowed[k] = patch[k];
       });
-      return sb.from(table).update(allowed).eq('id', session.id).select().single().then(function (res) {
+      return sb.from(table).update(allowed).eq('id', session.id).select(PUBLIC_USER_COLS).single().then(function (res) {
         if (res.error) throw res.error;
-        session = Object.assign({}, session, res.data);
+        var clean = Object.assign({}, res.data);
+        delete clean.password;
+        session = Object.assign({}, session, clean);
+        delete session.password;
         try { localStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch (e) { /* ignore */ }
         emit('refresh', session);
         return session;
@@ -470,63 +556,75 @@
     });
   }
 
-  /** 管理员重置他人密码：统一走 PBKDF2（旧实现调用了不存在的 sha256Hex） */
+  /** 管理员重置他人密码：携带操作者 id 与服务端 session_token 经 set_password_hash RPC 校验，
+   *  must_reset = false（重置即解锁）由 RPC 内部原子完成。 */
   function resetPassword(userId, newPassword) {
     if (!userId) return Promise.reject(new Error('缺少用户'));
+    if (!session || !session.id) return Promise.reject(new Error('请先登录'));
     if (!newPassword || newPassword.length < 6) {
       return Promise.reject(new Error('新密码至少 6 位'));
     }
-    return detectAccountSource().then(function (table) {
+    return detectAccountSource().then(function () {
       return hashPassword(newPassword).then(function (hash) {
-        /* 统一走 RPC：password 列已对 anon 收回直写权限（install.sql 5.7quater）。
-           must_reset = false（重置即解锁）由 RPC 内部一并完成 —— 不能留在前端拼
-           patch，否则列级权限会把它挡掉，被锁的账号重置后仍然打不开。 */
-        return getClient().rpc('set_password_hash', { p_user_id: userId, p_new_hash: hash })
-          .then(function (r) {
-            if (r && r.error) throw r.error;
-            var res = (r && r.data) || {};
-            if (res.error) throw new Error(res.error);
-            return true;
-          });
+        return getClient().rpc('set_password_hash', {
+          p_user_id: userId,
+          p_new_hash: hash,
+          p_operator_id: session.id,
+          p_session_token: getSessionToken()
+        }).then(function (r) {
+          if (r && r.error) throw r.error;
+          var res = (r && r.data) || {};
+          if (res.error) throw new Error(res.error);
+          return true;
+        });
       });
     });
   }
 
-  /** 修改密码（校验旧密码） */
+  /** 修改本人密码：携带旧凭据 proof 经服务端 set_password_hash RPC 原子校验并吊销旧会话 */
   function changePassword(oldPwd, newPwd) {
-    if (!session) return Promise.reject(new Error('请先登录'));
+    if (!session || !session.id || !session.username) return Promise.reject(new Error('请先登录'));
+    if (!oldPwd) return Promise.reject(new Error('请输入原密码'));
     if (!newPwd || newPwd.length < 6) return Promise.reject(new Error('新密码至少 6 位'));
-    var sb = getClient();
-    return detectAccountSource().then(function (table) {
-      return sb.from(table).select('password').eq('id', session.id).single();
-    }).then(function (res) {
-      if (res.error) throw res.error;
-      return verifyPassword(oldPwd || '', res.data.password).then(function (ok) {
-        if (!ok) throw new Error('原密码错误');
-        return hashPassword(newPwd);
-      });
-    }).then(function (hash) {
-      /* 走 RPC：password 列不可直写 */
-      return getClient().rpc('set_password_hash', { p_user_id: session.id, p_new_hash: hash })
-        .then(function (r) {
-          if (r && r.error) throw r.error;
-          var body = (r && r.data) || {};
-          if (body.error) throw new Error(body.error);
-          return true;
+    return detectAccountSource().then(function () {
+      return deriveProof(session.username, oldPwd);
+    }).then(function (dp) {
+      if (!dp.proof) throw new Error('原密码错误');
+      return hashPassword(newPwd).then(function (hash) {
+        return getClient().rpc('set_password_hash', {
+          p_user_id: session.id,
+          p_new_hash: hash,
+          p_old_proof: dp.proof,
+          p_session_token: getSessionToken()
         });
-    }).then(function () {
-      try { localStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch (e) { /* ignore */ }
+      });
+    }).then(function (r) {
+      if (r && r.error) throw r.error;
+      var body = (r && r.data) || {};
+      if (body.error) throw new Error(body.error);
+      if (session) {
+        var pub = Object.assign({}, session);
+        delete pub.password;
+        try { localStorage.setItem(SESSION_KEY, JSON.stringify(pub)); } catch (e) { /* ignore */ }
+      }
       return true;
     });
   }
 
-  /** 未登录时打开登录/注册弹窗；opts.stay=true 表示登录后留在当前页 */
+  /** 未登录时打开登录/注册弹窗；opts.stay=true 表示登录后留在当前页（并发调用复用同一 Promise） */
+  var pendingModalPromise = null;
   function openModal(opts) {
     opts = opts || {};
-    return new Promise(function (resolve, reject) {
-      if (session) { resolve(session); return; }
-      mountModal(opts, resolve, reject);
+    if (session) return Promise.resolve(session);
+    if (pendingModalPromise) return pendingModalPromise;
+    pendingModalPromise = new Promise(function (resolve, reject) {
+      var done = function (fn, val) {
+        pendingModalPromise = null;
+        fn(val);
+      };
+      mountModal(opts, function (u) { done(resolve, u); }, function (e) { done(reject, e); });
     });
+    return pendingModalPromise;
   }
 
   /* ---------------- 注入式登录弹窗（自带样式，任何页面可用） ---------------- */
@@ -550,7 +648,15 @@
     '        <div class="hw-auth-pwcol"><label class="hw-auth-label" for="hw-auth-password">密码</label><input type="password" id="hw-auth-password" placeholder="密码" autocomplete="current-password" required></div>',
     '        <div class="hw-auth-pwcol" id="hw-auth-pw2col" style="display:none"><label class="hw-auth-label" for="hw-auth-password2">确认密码</label><input type="password" id="hw-auth-password2" placeholder="确认密码" autocomplete="new-password"></div>',
     '      </div>',
-    '      <label class="hw-auth-plain"><input type="checkbox" id="hw-auth-plain-toggle"><span>明文显示</span></label>',
+    '      <div style="display:flex;align-items:center;justify-content:space-between;margin:-4px 0 10px;">',
+    '        <label class="hw-auth-plain" style="margin:0;"><input type="checkbox" id="hw-auth-plain-toggle"><span>明文显示</span></label>',
+    '        <button type="button" id="hw-auth-forgot" style="background:none;border:none;color:var(--ash,#9c9c9d);font-size:12px;cursor:pointer;padding:2px 4px;text-decoration:underline;font-family:inherit;">忘记 / 重置密码</button>',
+    '      </div>',
+    '      <div id="hw-auth-forgot-box" hidden style="margin:0 0 12px;padding:10px 12px;border-radius:8px;background:rgba(255,255,255,.04);border:1px solid var(--border,#363739);font-size:12px;line-height:1.6;color:var(--ash,#9c9c9d);">',
+    '        <strong style="color:var(--mist,#e6e6e6);">密码重置指引：</strong><br>',
+    '        1. 若记得原密码，登录后点右上角账号菜单 →「修改密码」（至少 6 位）。<br>',
+    '        2. 若忘记密码或账号提示「历史升级需重置」，请联系赛事管理员在「管理后台 → 权限 / 账号」中为你重置临时密码（重置后会自动解除锁定）。',
+    '      </div>',
     '      <label class="hw-auth-label" for="hw-auth-staff" id="hw-auth-staff-label" style="display:none">工号（选填）</label>',
     '      <input type="text" id="hw-auth-staff" placeholder="工号" style="display:none" autocomplete="off">',
     '      <div class="hw-auth-error" id="hw-auth-error"></div>',
@@ -637,12 +743,32 @@
     plainToggle.addEventListener('change', syncPlain);
     setRegisterOnly(false);   /* 初始登录态：注册专属字段不参与校验 */
 
+    function onKeyDown(ev) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        close(true);
+      }
+    }
+    document.addEventListener('keydown', onKeyDown);
+
+    var closed = false;
     function close(rej) {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKeyDown);
       backdrop.classList.remove('visible');
       setTimeout(function () {
-        backdrop.remove();
+        if (backdrop.parentNode) backdrop.remove();
         if (rej) reject(new Error('已取消登录'));
       }, 220);
+    }
+
+    var forgotBtn = document.getElementById('hw-auth-forgot');
+    var forgotBox = document.getElementById('hw-auth-forgot-box');
+    if (forgotBtn && forgotBox) {
+      forgotBtn.addEventListener('click', function () {
+        forgotBox.hidden = !forgotBox.hidden;
+      });
     }
 
     backdrop.querySelectorAll('.hw-auth-tabs button').forEach(function (btn) {
@@ -653,11 +779,14 @@
         document.getElementById('hw-auth-title').textContent = mode === 'login' ? '登 录' : '注 册';
         submitBtn.textContent = mode === 'login' ? '登 录' : '注 册';
         setRegisterOnly(mode === 'register');
+        if (forgotBtn) forgotBtn.style.display = mode === 'login' ? 'inline-block' : 'none';
+        if (forgotBox && mode === 'register') forgotBox.hidden = true;
         errEl.textContent = '';
       });
     });
 
     document.getElementById('hw-auth-close').addEventListener('click', function () { close(true); });
+    backdrop.addEventListener('click', function (ev) { if (ev.target === backdrop) close(true); });
 
     form.addEventListener('submit', function (e) {
       e.preventDefault();
@@ -707,9 +836,12 @@
           errEl.textContent = '该用户名还没有账号，已为你切到注册';
         } else {
           errEl.textContent = err.message || '操作失败，请重试';
+          if (forgotBox && mode === 'login' && err && (err.code === 'PASSWORD_RESET_REQUIRED' || /重置密码/.test(err.message || ''))) {
+            forgotBox.hidden = false;
+          }
         }
         submitBtn.disabled = false;
-        if (mode === 'login') submitBtn.textContent = '登 录';
+        submitBtn.textContent = mode === 'login' ? '登 录' : '注 册';
       });
     });
 
@@ -740,6 +872,7 @@
     detectAccountSource: detectAccountSource,
     getClient: getClient,
     sessionExpired: wasSessionExpired,
+    getSessionToken: getSessionToken,
     verifyOwnPassword: verifyOwnPassword,
     ownCredentialHash: ownCredentialHash,
     isMissingTable: isMissingTable,

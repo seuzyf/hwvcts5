@@ -3,7 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
 <title>无畏契约 · HWVCTS</title>
+<link rel="stylesheet" href="css/theme.css">
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700;900&display=swap');
 
@@ -489,11 +491,11 @@ body{
 
   <div id="title-screen" style="display:none">
     <div class="title-chars">
-      <img src="https://storage.moegirl.org.cn/moegirl/commons/c/c7/VALORANT_Sova.png" alt="">
-      <img src="https://storage.moegirl.org.cn/moegirl/commons/f/f5/VALORANT_Jett.png" alt="">
-      <img src="https://storage.moegirl.org.cn/moegirl/commons/4/46/VALORANT_Reyna.png" alt="">
-      <img src="https://storage.moegirl.org.cn/moegirl/commons/8/8b/VALORANT_Sage.png" alt="">
-      <img src="https://storage.moegirl.org.cn/moegirl/commons/f/f7/VALORANT_Neon.png" alt="">
+      <img src="https://storage.moegirl.org.cn/moegirl/commons/c/c7/VALORANT_Sova.png" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none'">
+      <img src="https://storage.moegirl.org.cn/moegirl/commons/f/f5/VALORANT_Jett.png" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none'">
+      <img src="https://storage.moegirl.org.cn/moegirl/commons/4/46/VALORANT_Reyna.png" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none'">
+      <img src="https://storage.moegirl.org.cn/moegirl/commons/8/8b/VALORANT_Sage.png" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none'">
+      <img src="https://storage.moegirl.org.cn/moegirl/commons/f/f7/VALORANT_Neon.png" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none'">
     </div>
     <div class="title-logo">
       <div class="val-mark">VALORANT</div>
@@ -561,11 +563,11 @@ const CHARS={
   jett:{name:'JETT',color:'#5eb5f7',role:'决斗者'},
   reyna:{name:'REYNA',color:'#b44dbd',role:'决斗者'},
   sova:{name:'SOVA',color:'#2a7ae8',role:'先锋'},
-  sage:{name:'SAGE',color:'#4adbc4',role:'哨位'},
+  sage:{name:'SAGE',color:'#4adbc4',role:'哨卫'},
   clove:{name:'CLOVE',color:'#d46ab8',role:'控场'},
   neon:{name:'NEON',color:'#1ce0d9',role:'决斗者'},
   brimstone:{name:'BRIMSTONE',color:'#e67e22',role:'控场'},
-  killjoy:{name:'KILLJOY',color:'#f1c40f',role:'哨位'},
+  killjoy:{name:'KILLJOY',color:'#f1c40f',role:'哨卫'},
   player:{name:'',color:'#00d4aa',role:''},
 };
 
@@ -652,7 +654,7 @@ function getStoryNodes(){
         {text:'一突 · Entry —— 我喜欢第一个冲进去',next:'role_duelist1'},
         {text:'二突 · Follow Up —— 我擅长跟进补枪',next:'role_duelist2'},
         {text:'先锋 · Initiator —— 收集情报为队伍开路',next:'role_initiator'},
-        {text:'哨位 · Sentinel —— 守护防线给队友安全感',next:'role_sentinel'},
+        {text:'哨卫 · Sentinel —— 守护防线给队友安全感',next:'role_sentinel'},
         {text:'烟位 · Controller —— 掌控战场节奏',next:'role_smoker'},
         {text:'补位 · Flex —— 我什么都能打',next:'role_flex'},
       ]
@@ -702,8 +704,8 @@ function getStoryNodes(){
       chars:[{id:'jett',pos:'pos-left',active:false},{id:'sage',pos:'pos-right',active:true}],
       onEnter:()=>{G.role='sentinel';G.partnerAgent='sage'},
       dialogue:[
-        {speaker:'jett',text:`哨位！我去叫 Sage。我们的防线一直缺个可靠的人。`},
-        {speaker:'sage',text:`你好，${P}。哨位选手是队伍的脊梁。不那么耀眼，但不可或缺。`},
+        {speaker:'jett',text:`哨卫！我去叫 Sage。我们的防线一直缺个可靠的人。`},
+        {speaker:'sage',text:`你好，${P}。哨卫选手是队伍的脊梁。不那么耀眼，但不可或缺。`},
         {speaker:'player',text:`我愿意做在背后默默守护的人。`},
         {speaker:'sage',text:`"真正的强大，是让身边的人感到安心。" ${P}，欢迎加入。`},
       ],next:'team_gather'
